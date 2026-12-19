@@ -1,0 +1,15 @@
+/monstera
+*.exe
+*.test
+*.out
+.env*
+web/node_modules/
+web/dist/
+web/dist-pwa/
+monstera.json
+.bromeliad-*.json
+*.csv
+/data/
+# Local event files, phone backups and exports
+/*.json
+*.json.tmp

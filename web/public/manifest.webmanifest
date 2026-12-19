@@ -1,0 +1,18 @@
+{
+  "name": "Monstera · FRC 2064 scouting",
+  "short_name": "Monstera",
+  "description": "Offline-first FRC Team 2064 match scouting, team analysis and pit fixes.",
+  "start_url": "/scout",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#131314",
+  "theme_color": "#131314",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

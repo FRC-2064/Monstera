@@ -1,0 +1,17 @@
+@import "tailwindcss";
+@import "@frc2064/ui/ui.css";
+
+/* Keep the scouting forms usable on an isolated pit network. */
+@font-face {
+  font-family: "Google Sans Flex";
+  font-weight: 100 1000;
+  font-display: swap;
+  src: url("@fontsource-variable/google-sans-flex/files/google-sans-flex-latin-full-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2") format("woff2");
+}
