@@ -148,10 +148,21 @@
       });
     }
 
-    const q = searchQuery.trim().toLowerCase();
-    const filtered = q
-      ? list.filter((t) => String(t.teamNumber).includes(q))
-      : list;
+    return list;
+  });
+
+  // Dashboard metrics cover all scouted teams, even during a table search.
+  const topScorer = $derived.by(() => {
+    let best: TeamAggregate | undefined;
+    for (const team of teamAggregates) {
+      if (!best || team.avgPoints > best.avgPoints) best = team;
+    }
+    return best;
+  });
+
+  const teamRows = $derived.by(() => {
+    const q = searchQuery.trim();
+    const filtered = teamAggregates.filter((t) => String(t.teamNumber).includes(q));
 
     return filtered.sort((a, b) => {
       let cmp = 0;
@@ -184,7 +195,7 @@
   );
 
   const tabOptions = $derived<SegmentedOption[]>([
-    { value: 'teams', label: 'Team summary', icon: BarChart3, badge: teamAggregates.length },
+    { value: 'teams', label: 'Team summary', icon: BarChart3, badge: teamRows.length },
     { value: 'entries', label: 'All matches', icon: ClipboardList, badge: entries.length },
     { value: 'schema', label: 'Form schema', icon: SlidersHorizontal },
   ]);
@@ -334,12 +345,12 @@
     />
     <MetricTile
       label="Top est. scorer"
-      value={teamAggregates[0] ? `Team ${teamAggregates[0].teamNumber}` : '—'}
-      note={teamAggregates[0]
-        ? `${teamAggregates[0].avgPoints.toFixed(1)} avg pts · ${teamAggregates[0].matchCount} matches`
+      value={topScorer ? `Team ${topScorer.teamNumber}` : '—'}
+      note={topScorer
+        ? `${topScorer.avgPoints.toFixed(1)} avg pts · ${topScorer.matchCount} matches`
         : 'Scan scout QR codes to rank teams'}
-      status={teamAggregates[0] ? `${teamAggregates[0].reliabilityPct}% reliable` : 'Waiting'}
-      statusTone={teamAggregates[0] ? 'success' : 'neutral'}
+      status={topScorer ? `${topScorer.reliabilityPct}% reliable` : 'Waiting'}
+      statusTone={topScorer ? 'success' : 'neutral'}
     />
     <MetricTile
       label="Active form schema"
@@ -363,7 +374,7 @@
 
     <DataGrid
       columns={teamColumns}
-      rows={teamAggregates}
+      rows={teamRows}
       rowKey={(t) => String(t.teamNumber)}
       gridTemplate="minmax(0, 1.4fr) 100px 110px 110px 110px 124px"
       bind:sortBy={teamSortBy}
