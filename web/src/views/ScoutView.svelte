@@ -38,6 +38,7 @@
   import { formatDateTime } from '../lib/format';
   import { standStore } from '../lib/localdb.svelte';
   import { encodeQrFrames, renderQrDataUrl } from '../lib/qr';
+  import { matchCandidates, resolveMatch, stationTeam } from '../lib/schedule';
   import { appStore } from '../lib/store.svelte';
   import type { IssuePriority, SetupBundle } from '../lib/types';
 
@@ -46,9 +47,6 @@
   // --- Match Scouting Form State ---
   let matchNumber = $state(1);
   let compLevel = $state<'qm' | 'pm' | 'sf' | 'f'>('qm');
-  let teamNumberInput = $state('');
-  let alliance = $state<'red' | 'blue'>('blue');
-  let station = $state(1);
   let fieldValues = $state<Record<string, string | number | boolean>>({});
 
   // --- Stand Fix Ticket Form State ---
@@ -137,27 +135,16 @@
     untrack(initFieldValues);
   });
 
-  // Auto-populate team number & alliance from cached schedule when matchNumber or station changes
-  $effect(() => {
-    const st = standStore.profile.station;
-    if (st) {
-      const [col, numStr] = st.split(' ');
-      const colLower = col.toLowerCase();
-      if (colLower === 'red' || colLower === 'blue') alliance = colLower;
-      const stNum = Number(numStr);
-      if (stNum >= 1 && stNum <= 3) station = stNum;
-
-      const scheduled = standStore.schedule.find(
-        (m) => m.m === Number(matchNumber) && (!m.c || m.c === compLevel),
-      );
-      if (scheduled) {
-        const list = alliance === 'red' ? scheduled.r : scheduled.b;
-        if (list?.[station - 1]) {
-          teamNumberInput = list[station - 1];
-        }
-      }
-    }
-  });
+  const candidates = $derived(matchCandidates(standStore.schedule, compLevel, Number(matchNumber)));
+  const playoff = $derived(compLevel === 'sf' || compLevel === 'f');
+  const sets = $derived([...new Set(candidates.flatMap(m => m.s ? [m.s] : []))]);
+  // A new match or schedule invalidates any previous choice.
+  let selectedSet = $derived(candidates.length === 1 && candidates[0].s ? String(candidates[0].s) : '');
+  const assigned = $derived(standStore.profile.station);
+  const scheduled = $derived(resolveMatch(candidates, selectedSet));
+  let teamNumberInput = $derived(stationTeam(scheduled, assigned));
+  let alliance = $derived<'red' | 'blue'>(assigned.startsWith('Red ') ? 'red' : 'blue');
+  const station = $derived(Number(assigned.split(' ')[1]) || 1);
 
   // Apply the laptop setup once on first use. An empty event has no schedule.
   let initialized = false;
@@ -183,9 +170,12 @@
     }
     const labelPrefix =
       compLevel === 'pm' ? 'Practice' : compLevel === 'sf' ? 'Playoff' : compLevel === 'f' ? 'Final' : 'Qualification';
+    const setNumber = playoff ? scheduled?.s : undefined;
+    const matchLabel = `${labelPrefix} ${setNumber ? setNumber + '-' : ''}${matchNumber}`;
     if (!standStore.addMatchEntry({
       event_key: standStore.profile.eventKey || undefined,
-      match_label: `${labelPrefix} ${matchNumber}`,
+      match_label: matchLabel,
+      set_number: setNumber,
       comp_level: compLevel,
       match_number: Number(matchNumber) || 1,
       team_number: teamNum,
@@ -196,11 +186,9 @@
       values: { ...fieldValues },
     })) return;
 
-    toasts.show(`Saved Team ${teamNum} · ${labelPrefix} ${matchNumber} locally`, 'success');
+    toasts.show(`Saved Team ${teamNum} · ${matchLabel} locally`, 'success');
+    teamNumberInput = '';
     matchNumber = Number(matchNumber) + 1;
-    if (!standStore.profile.station) {
-      teamNumberInput = '';
-    }
     initFieldValues();
   }
 
@@ -352,9 +340,20 @@
             ? 'Team auto-fills from your loaded event schedule'
             : 'Enter match number and team being scouted'}
         />
-        <div class="grid gap-3 sm:grid-cols-4">
+        <div class="grid gap-3 {playoff && sets.length ? 'sm:grid-cols-5' : 'sm:grid-cols-4'}">
           <M3Select label="Match type" bind:value={compLevel} options={compLevelOptions} />
           <M3Input label="Match #" type="number" min={1} max={200} bind:value={matchNumber} required />
+          {#if playoff && sets.length}
+            <M3Select
+              label="Playoff set"
+              bind:value={selectedSet}
+              options={[
+                { value: '', label: 'Choose a set' },
+                ...sets.map(set => ({ value: String(set), label: `Set ${set}` })),
+              ]}
+              required
+            />
+          {/if}
           <M3Input label="Team #" type="number" min={1} max={25599} bind:value={teamNumberInput} required placeholder="2064" />
           <M3Select
             label="Alliance"
@@ -365,6 +364,9 @@
             ]}
           />
         </div>
+        {#if assigned && candidates.length > 1 && !scheduled && !sets.length}
+          <p class="type-body-sm">Multiple matches found. Check the schedule and enter the team manually.</p>
+        {/if}
       </Card>
 
       {#each sections as [sectionName, fields] (sectionName)}
