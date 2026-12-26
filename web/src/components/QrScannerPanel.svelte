@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import { Banner, Card, SegmentedToggle, StatusPill, type SegmentedOption } from '@frc2064/ui';
   import jsQR from 'jsqr';
   import { Camera, CameraOff, RotateCcw, ScanBarcode } from 'lucide-svelte';
@@ -29,6 +29,7 @@
   let videoEl = $state<HTMLVideoElement | null>(null);
   let cameraActive = $state(false);
   let cameraError = $state('');
+  let cameraGeneration = 0;
   let stream: MediaStream | null = null;
   let rafHandle: number | null = null;
   let lastDecodedRaw = '';
@@ -111,34 +112,47 @@
 
   async function startCamera() {
     stopCamera();
+    const generation = cameraGeneration;
     cameraError = '';
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       cameraError = 'Camera access requires HTTPS or localhost (http://127.0.0.1:5806).';
       return;
     }
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
+      const acquired = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
         audio: false,
       });
-      cameraActive = true;
-      await new Promise((r) => setTimeout(r, 50));
-      if (videoEl) {
-        videoEl.srcObject = stream;
-        await videoEl.play();
-        startDecodeLoop();
+      if (generation !== cameraGeneration) {
+        for (const track of acquired.getTracks()) track.stop();
+        return;
       }
+      stream = acquired;
+      await tick();
+      if (generation !== cameraGeneration) return;
+      if (!videoEl) {
+        stopCamera();
+        return;
+      }
+      videoEl.srcObject = acquired;
+      await videoEl.play();
+      if (generation !== cameraGeneration) return;
+      cameraActive = true;
+      startDecodeLoop(generation);
     } catch (err) {
-      cameraActive = false;
+      if (generation !== cameraGeneration) return;
+      stopCamera();
       cameraError = err instanceof Error ? err.message : 'Unable to access camera';
     }
   }
 
   function stopCamera() {
+    cameraGeneration++;
     if (rafHandle !== null) {
       cancelAnimationFrame(rafHandle);
       rafHandle = null;
     }
+    if (videoEl) videoEl.srcObject = null;
     if (stream) {
       for (const track of stream.getTracks()) track.stop();
       stream = null;
@@ -146,7 +160,7 @@
     cameraActive = false;
   }
 
-  function startDecodeLoop() {
+  function startDecodeLoop(generation: number) {
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     let lastTick = 0;
@@ -162,7 +176,7 @@
     }
 
     const tick = async (ts: number) => {
-      if (!cameraActive || !videoEl) return;
+      if (generation !== cameraGeneration || !cameraActive || !videoEl) return;
       if (ts - lastTick >= 140 && videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
         lastTick = ts;
         let decoded = '';
@@ -181,6 +195,7 @@
         } catch {
           // ignore transient frame errors
         }
+        if (generation !== cameraGeneration) return;
         if (decoded) {
           const now = Date.now();
           if (decoded !== lastDecodedRaw || now - lastDecodedTime > 1200) {
@@ -190,7 +205,7 @@
           }
         }
       }
-      rafHandle = requestAnimationFrame(tick);
+      if (generation === cameraGeneration) rafHandle = requestAnimationFrame(tick);
     };
     rafHandle = requestAnimationFrame(tick);
   }

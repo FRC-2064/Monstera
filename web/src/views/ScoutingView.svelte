@@ -63,6 +63,7 @@
   let setupQrUrls = $state<string[]>([]);
   let setupQrIdx = $state(0);
   let setupQrLoading = $state(false);
+  let setupQrGeneration = 0;
   let setupQrTimer: ReturnType<typeof setInterval> | null = null;
 
   // Schema editor state
@@ -226,6 +227,7 @@
   ];
 
   async function openSetupQrModal() {
+    const generation = ++setupQrGeneration;
     setupQrOpen = true;
     setupQrLoading = true;
     setupQrUrls = [];
@@ -233,22 +235,27 @@
     if (setupQrTimer) clearInterval(setupQrTimer);
     try {
       const setup = await api.getSetupBundle();
+      if (generation !== setupQrGeneration) return;
       const frames = encodeQrFrames(setup);
-      setupQrUrls = await Promise.all(frames.map((f) => renderQrDataUrl(f)));
+      const urls = await Promise.all(frames.map((f) => renderQrDataUrl(f)));
+      if (generation !== setupQrGeneration) return;
+      setupQrUrls = urls;
       if (setupQrUrls.length > 1) {
         setupQrTimer = setInterval(() => {
           setupQrIdx = (setupQrIdx + 1) % setupQrUrls.length;
         }, 1200);
       }
     } catch (err) {
+      if (generation !== setupQrGeneration) return;
       toasts.show(err instanceof Error ? err.message : 'Failed to generate Setup QR', 'error');
       setupQrOpen = false;
     } finally {
-      setupQrLoading = false;
+      if (generation === setupQrGeneration) setupQrLoading = false;
     }
   }
 
   function closeSetupQrModal() {
+    setupQrGeneration++;
     if (setupQrTimer) {
       clearInterval(setupQrTimer);
       setupQrTimer = null;
@@ -256,9 +263,7 @@
     setupQrOpen = false;
   }
 
-  onDestroy(() => {
-    if (setupQrTimer) clearInterval(setupQrTimer);
-  });
+  onDestroy(closeSetupQrModal);
 
   function addSchemaField() {
     draftFields = [
