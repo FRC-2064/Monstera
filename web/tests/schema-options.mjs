@@ -21,7 +21,7 @@ const state = {
 const server = await preview({ configFile: false, preview: { host: '127.0.0.1', port: 0 } });
 let browser;
 try {
-  browser = await chromium.launch();
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
   const page = await browser.newPage({ serviceWorkers: 'block' });
   await page.route('**/api/state', (route) => route.fulfill({ json: state }));
   await page.route('**/api/schema', (route) => {
