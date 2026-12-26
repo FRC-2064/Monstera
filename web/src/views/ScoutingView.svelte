@@ -67,7 +67,8 @@
 
   // Schema editor state
   let schemaName = $state('');
-  let draftFields = $state<ScoutingField[]>([]);
+  type DraftField = ScoutingField & { optionsText?: string };
+  let draftFields = $state<DraftField[]>([]);
   let schemaHydrated = $state(false);
   let savingSchema = $state(false);
 
@@ -77,7 +78,7 @@
   $effect(() => {
     if (schema && !schemaHydrated) {
       schemaName = schema.name;
-      draftFields = schema.fields.map((f) => ({ ...f, options: f.options ? [...f.options] : undefined }));
+      draftFields = schema.fields.map((f) => ({ ...f, points: f.points ?? 0 }));
       schemaHydrated = true;
     }
   });
@@ -276,7 +277,12 @@
         id: schema?.id || 'frc-custom-v1',
         name: schemaName.trim() || 'FRC Match Scouting',
         version: (schema?.version ?? 0) + 1,
-        fields: draftFields,
+        fields: draftFields.map(({ optionsText, ...field }) => {
+          if (optionsText !== undefined) {
+            field.options = optionsText.split(',').map((option) => option.trim()).filter(Boolean);
+          }
+          return field;
+        }),
       });
       if (ok) schemaHydrated = false;
     } finally {
@@ -528,13 +534,8 @@
                     <M3Input
                       compact
                       label="Options (comma-separated)"
-                      value={(field.options ?? []).join(', ')}
-                      oninput={(e) => {
-                        field.options = e.currentTarget.value
-                          .split(',')
-                          .map((s) => s.trim())
-                          .filter(Boolean);
-                      }}
+                      value={field.optionsText ?? field.options?.join(', ') ?? ''}
+                      oninput={(e) => (field.optionsText = e.currentTarget.value)}
                       placeholder="None, Parked, Shallow, Deep"
                     />
                   </div>
