@@ -142,7 +142,11 @@ func TestScheduleAndSetup(t *testing.T) {
 		if r.URL.Path != "/api/pit/event" {
 			t.Error("unexpected path", r.URL)
 		}
-		io.WriteString(w, `{"event_key":"test","team_number":2064,"matches":[{"match_number":7,"short_label":"Q7","comp_level":"qm","red_teams":["2064"],"blue_teams":["100"]}]}`)
+		io.WriteString(w, `{"event_key":"test","team_number":2064,"matches":[
+            {"match_number":7,"short_label":"Q7","comp_level":"qm","red_teams":["2064"],"blue_teams":["100"]},
+            {"match_number":1,"set_number":1,"comp_level":"sf","red_teams":["222"]},
+            {"match_number":1,"set_number":2,"comp_level":"sf","red_teams":["333"]}
+        ]}`)
 	}))
 	k := Kapok{remote.URL, s}
 	_, err := k.Schedule(context.Background())
@@ -159,6 +163,15 @@ func TestScheduleAndSetup(t *testing.T) {
 	}
 	rec := httptest.NewRecorder()
 	handler(s, "").ServeHTTP(rec, httptest.NewRequest("GET", "/api/setup", nil))
+	var setup Event
+	if err := json.Unmarshal(rec.Body.Bytes(), &setup); err != nil {
+		t.Fatal(err)
+	}
+	rows := setup.Schedule
+	if len(rows) != 3 || rows[1].Set != 1 || rows[2].Set != 2 ||
+		rows[1].Red[0] != "222" || rows[2].Red[0] != "333" {
+		t.Fatalf("lost playoff sets in setup: %+v", rows)
+	}
 	for _, part := range []string{`"kind":"setup"`, `"m":7`, `"r":["2064"]`, `"schema":`, `"event_key":"test"`} {
 		if !strings.Contains(rec.Body.String(), part) {
 			t.Errorf("missing %s in setup", part)
