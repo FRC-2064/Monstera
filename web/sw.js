@@ -1,6 +1,6 @@
 // Monstera offline scouting
 const CACHE_NAME = 'monstera-pwa-__VERSION__';
-const APP_SHELL = ['/', '/scout', '/manifest.webmanifest', '/icon.svg', ...__ASSETS__];
+const APP_SHELL = ['/', '/scout', '/repairs', '/manifest.webmanifest', '/icon.svg', ...__ASSETS__];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -37,7 +37,9 @@ self.addEventListener('fetch', (event) => {
   if (req.mode === 'navigate') {
     event.respondWith(fetch(req).catch(async () => {
       const cache = await caches.open(CACHE_NAME);
-      return (await cache.match('/', { ignoreVary: true })) ?? Response.error();
+      return (await cache.match(url.pathname, { ignoreVary: true }))
+        ?? (await cache.match('/', { ignoreVary: true }))
+        ?? Response.error();
     }));
   } else if (APP_SHELL.includes(url.pathname)) {
     event.respondWith(caches.open(CACHE_NAME).then(async cache =>

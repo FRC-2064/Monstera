@@ -15,3 +15,157 @@
   font-display: swap;
   src: url("@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2") format("woff2");
 }
+
+@media (width < 768px) {
+  .site-header > div {
+    height: 54px;
+    padding-inline: 0.875rem;
+  }
+
+  /* Compact segmented controls inside form cards (ratings & short selects). */
+  .segmented.field-segmented {
+    display: flex;
+    width: 100%;
+  }
+
+  .segmented.field-segmented .segmented-item {
+    flex: 1 1 0;
+    min-width: 0;
+    justify-content: center;
+    padding-inline: 0.375rem;
+  }
+
+  /* Lift toasts above BottomNav (and above the sticky mobile action bar when present). */
+  .app-shell > [role="status"][aria-live="polite"] {
+    bottom: calc(68px + env(safe-area-inset-bottom) + 0.75rem);
+  }
+
+  .app-shell:has(.mobile-action-bar) > [role="status"][aria-live="polite"] {
+    bottom: calc(68px + env(safe-area-inset-bottom) + 4.75rem);
+  }
+
+  /* When the virtual keyboard is open, hide fixed bottom nav and unstick the action bar. */
+  .app-shell[data-keyboard-open="true"] {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .app-shell[data-keyboard-open="true"] .bottom-nav {
+    display: none;
+  }
+
+  .app-shell[data-keyboard-open="true"] .mobile-action-bar {
+    position: static;
+    box-shadow: none;
+  }
+}
+
+@media (width < 360px) {
+  .segmented.field-segmented .segmented-item {
+    padding-inline: 0.25rem;
+    font-size: 12px;
+  }
+}
+
+/* Segmented toggle sitting directly inside a Card needs a recessed track for tonal contrast. */
+.segmented.segmented-on-card {
+  background: var(--color-surface);
+}
+
+/* Rapid-tap counter controls: prevent double-tap zoom and keep generous thumb size. */
+.counter-btn {
+  min-width: 48px;
+  height: 48px;
+  padding: 0;
+  touch-action: manipulation;
+  user-select: none;
+}
+
+/* Compact inline stepper buttons (Match #) */
+.stepper-btn {
+  width: 36px;
+  height: 44px;
+  padding: 0;
+  flex-shrink: 0;
+  touch-action: manipulation;
+  user-select: none;
+}
+
+/* Alliance tactile pill toggle (semantic error/info containers, never Panther Red) */
+.alliance-toggle {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  height: 44px;
+  padding: 3px;
+  border-radius: var(--shape-m);
+  background: var(--color-surface-container-high);
+}
+
+.alliance-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--color-on-surface-variant);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dur-fast-effects) var(--ease-fast-effects),
+    color var(--dur-fast-effects) var(--ease-fast-effects);
+}
+
+.alliance-btn:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
+
+.alliance-btn.is-red {
+  background: var(--color-error-container);
+  color: var(--color-on-error-container);
+}
+
+.alliance-btn.is-blue {
+  background: var(--color-info-container);
+  color: var(--color-on-info-container);
+}
+
+/* Multi-option choice grid for select fields with longer option labels on narrow phones. */
+.choice-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.choice-pill {
+  min-height: 42px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--shape-m);
+  background: var(--color-surface-container);
+  color: var(--color-on-surface-variant);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: center;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background-color var(--dur-fast-effects) var(--ease-fast-effects),
+    color var(--dur-fast-effects) var(--ease-fast-effects);
+}
+
+.choice-pill[aria-pressed="true"] {
+  background: var(--color-primary-container);
+  color: var(--color-on-primary-container);
+}
+
+.choice-pill:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}

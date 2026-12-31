@@ -7,11 +7,22 @@ export interface PitIssue {
   details?: string;
   category: string;
   priority: IssuePriority;
-  status: IssueStatus;
+  status?: IssueStatus;
   match_tag?: string;
   created_at: string;
-  updated_at: string;
+  updated_at?: string;
   resolved_at?: string;
+}
+
+export interface TransferIssue {
+  id: string;
+  title: string;
+  details?: string;
+  category: string;
+  priority: IssuePriority;
+  status?: IssueStatus;
+  match_tag?: string;
+  created_at: string;
 }
 
 export type ScoutingFieldType = 'counter' | 'toggle' | 'rating' | 'select' | 'text';
@@ -56,7 +67,7 @@ export interface IngestBundle {
   kind: 'bundle';
   event_key?: string;
   scout_name?: string;
-  issues?: Partial<PitIssue>[];
+  issues?: TransferIssue[];
   matches?: ScoutingEntry[];
 }
 
@@ -95,4 +106,5 @@ export interface ScoutState {
   event_name: string;
   schedule: CompactScheduleMatch[];
   pending_issues: PitIssue[];
+  delivered_ids?: string[];
 }

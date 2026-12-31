@@ -1,7 +1,7 @@
 {
   "name": "Monstera · FRC 2064 scouting",
   "short_name": "Monstera",
-  "description": "Offline-first FRC Team 2064 match scouting, team analysis and pit fixes.",
+  "description": "Offline-first FRC Team 2064 match scouting, team analysis and separate pit repair reporting.",
   "start_url": "/scout",
   "scope": "/",
   "display": "standalone",
