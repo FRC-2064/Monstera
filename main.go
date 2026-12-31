@@ -125,7 +125,7 @@ func handler(s *Store, url string) http.Handler {
 		panic(err)
 	}
 	files := http.FileServerFS(web)
-	for _, path := range []string{"/scout", "/scouting"} {
+	for _, path := range []string{"/scout", "/scouting", "/repairs"} {
 		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) { r.URL.Path = "/"; files.ServeHTTP(w, r) })
 	}
 	mux.Handle("GET /", files)

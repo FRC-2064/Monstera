@@ -1,67 +1,27 @@
+import { untrack } from 'svelte';
 import { toasts } from '@frc2064/ui';
-import type {
-  CompactScheduleMatch,
-  IngestBundle,
-  IssuePriority,
-  PitIssue,
-  ScoutingEntry,
-  ScoutingSchema,
-  SetupBundle,
-} from './types';
+import type { CompactScheduleMatch, IngestBundle, IssuePriority, ScoutingSchema, SetupBundle } from './types';
+import {
+  STORAGE_KEY,
+  applySetupToStandData,
+  buildMatchBundle,
+  buildRepairBundle,
+  commitStandMutation,
+  defaultGenericSchema,
+  diffStandData,
+  getSafeStorage,
+  loadPersistedStandData,
+  mergeKapokBackup,
+  readPersistedStandData,
+  type LocalFixTicket,
+  type LocalScoutingEntry,
+  type PersistedStandData,
+  type StandProfile,
+  type StorageLike,
+} from './standStorage';
 
-const STORAGE_KEY = 'bromeliad_stand_pwa_v1';
-
-export interface LocalFixTicket {
-  id: string;
-  title: string;
-  details: string;
-  category: 'mechanical' | 'electrical' | 'software' | 'strategy';
-  priority: IssuePriority;
-  match_tag: string;
-  created_at: string;
-  sent: boolean;
-}
-
-export interface LocalScoutingEntry extends ScoutingEntry {
-  sent: boolean;
-}
-
-export interface StandProfile {
-  scoutName: string;
-  station: string; // "Red 1".."Blue 3" | ""
-  eventKey: string;
-  eventName: string;
-  teamNumber: number;
-}
-
-interface PersistedStandData {
-  profile: StandProfile;
-  schema: ScoutingSchema;
-  schedule: CompactScheduleMatch[];
-  matches: LocalScoutingEntry[];
-  tickets: LocalFixTicket[];
-}
-
-export function defaultGenericSchema(): ScoutingSchema {
-  return {
-    id: 'frc-generic-v1',
-    name: 'FRC Generic Match Scouting',
-    version: 1,
-    fields: [
-      { key: 'auto_leave', label: 'Left starting zone', section: 'Auto', type: 'toggle', points: 3 },
-      { key: 'auto_scored', label: 'Auto scored', section: 'Auto', type: 'counter', points: 5, min: 0, max: 30 },
-      { key: 'auto_missed', label: 'Auto missed', section: 'Auto', type: 'counter', min: 0, max: 30 },
-      { key: 'teleop_scored', label: 'Teleop scored', section: 'Teleop', type: 'counter', points: 3, min: 0, max: 60 },
-      { key: 'teleop_missed', label: 'Teleop missed', section: 'Teleop', type: 'counter', min: 0, max: 60 },
-      { key: 'teleop_amp_coop', label: 'Bonus / assisted cycles', section: 'Teleop', type: 'counter', points: 2, min: 0, max: 30 },
-      { key: 'endgame', label: 'Endgame result', section: 'Endgame', type: 'select', options: ['None', 'Parked', 'Shallow', 'Deep'] },
-      { key: 'defense', label: 'Defense effectiveness', section: 'Qualities', type: 'rating' },
-      { key: 'driver_skill', label: 'Driver skill', section: 'Qualities', type: 'rating' },
-      { key: 'broke', label: 'Broke / disabled', section: 'Qualities', type: 'toggle' },
-      { key: 'notes', label: 'Match notes', section: 'Qualities', type: 'text' },
-    ],
-  };
-}
+export { STORAGE_KEY, defaultGenericSchema };
+export type { LocalFixTicket, LocalScoutingEntry, StandProfile };
 
 function makeUuid(prefix: string): string {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) {
@@ -70,38 +30,11 @@ function makeUuid(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function loadPersisted(): PersistedStandData {
-  const fallback: PersistedStandData = {
-    profile: {
-      scoutName: '',
-      station: '',
-      eventKey: '',
-      eventName: '',
-      teamNumber: 2064,
-    },
-    schema: defaultGenericSchema(),
-    schedule: [],
-    matches: [],
-    tickets: [],
-  };
-  if (typeof localStorage === 'undefined') return fallback;
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as Partial<PersistedStandData>;
-    return {
-      profile: { ...fallback.profile, ...(parsed.profile ?? {}) },
-      schema: parsed.schema?.fields?.length ? parsed.schema : fallback.schema,
-      schedule: Array.isArray(parsed.schedule) ? parsed.schedule : [],
-      matches: Array.isArray(parsed.matches) ? parsed.matches : [],
-      tickets: Array.isArray(parsed.tickets) ? parsed.tickets : [],
-    };
-  } catch {
-    return fallback;
-  }
+function getStorage(): StorageLike | undefined {
+  return getSafeStorage();
 }
 
-const initial = loadPersisted();
+const initial = loadPersistedStandData(getStorage());
 
 class LocalStandStore {
   profile = $state<StandProfile>(initial.profile);
@@ -110,42 +43,90 @@ class LocalStandStore {
   matches = $state<LocalScoutingEntry[]>(initial.matches);
   tickets = $state<LocalFixTicket[]>(initial.tickets);
 
-  private save(changes: Partial<PersistedStandData>): boolean {
-    const payload: PersistedStandData = {
-      profile: this.profile,
-      schema: this.schema,
-      schedule: this.schedule,
-      matches: this.matches,
-      tickets: this.tickets,
-      ...changes,
-    };
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-    } catch {
-      toasts.show('Could not save on this device. Check browser storage and try again.', 'error');
+  constructor() {
+    if (typeof window !== 'undefined') {
+      window.addEventListener('storage', (e) => {
+        if (e.key === STORAGE_KEY || e.key === null) {
+          this.syncFromStorage();
+        }
+      });
+    }
+  }
+
+  private snapshot(): PersistedStandData {
+    return untrack(() => ({
+      profile: $state.snapshot(this.profile),
+      schema: $state.snapshot(this.schema),
+      schedule: $state.snapshot(this.schedule),
+      matches: $state.snapshot(this.matches),
+      tickets: $state.snapshot(this.tickets),
+    }));
+  }
+
+  private applyState(data: PersistedStandData): void {
+    const diff = diffStandData(this.snapshot(), data);
+    for (const key of diff.profileFields) {
+      if (key === 'teamNumber') {
+        this.profile.teamNumber = data.profile.teamNumber;
+      } else {
+        this.profile[key] = data.profile[key];
+      }
+    }
+    if (diff.schema) {
+      this.schema = data.schema;
+    }
+    if (diff.schedule) {
+      this.schedule = data.schedule;
+    }
+    if (diff.matches) {
+      this.matches = data.matches;
+    }
+    if (diff.tickets) {
+      this.tickets = data.tickets;
+    }
+  }
+
+  syncFromStorage(): void {
+    const res = readPersistedStandData(getStorage());
+    if (res.status === 'error') return;
+    this.applyState(res.data);
+  }
+
+  private commit(mutator: (current: PersistedStandData) => Partial<PersistedStandData> | null): boolean {
+    const res = commitStandMutation(getStorage(), this.snapshot(), mutator);
+    if (!res.ok) {
+      if (res.reason === 'storage') {
+        toasts.show('Could not save on this device. Check browser storage and try again.', 'error');
+      }
       return false;
     }
-    Object.assign(this, changes);
+    this.applyState(res.data);
     return true;
   }
 
-  restore(text: string): void {
-    try {
-      const backup = JSON.parse(text) as PersistedStandData;
-      if (!Array.isArray(backup.matches) || !Array.isArray(backup.tickets) ||
-          !Array.isArray(backup.schedule) || !backup.schema?.fields?.length || !backup.profile ||
-          backup.matches.some(m => !m.id || !m.team_number || !m.values) ||
-          backup.tickets.some(t => !t.id || !t.title)) throw new Error();
-      const unique = <T extends { id: string }>(records: T[]) =>
-        [...new Map(records.map(row => [row.id, row])).values()];
-      const matches = unique([...backup.matches, ...this.matches]);
-      const tickets = unique([...backup.tickets, ...this.tickets]);
-      const setup = this.matches.length || this.tickets.length || this.profile.eventKey
-        ? {} : { profile: backup.profile, schema: backup.schema, schedule: backup.schedule };
-      if (this.save({ ...setup, matches, tickets })) toasts.show('Phone data restored', 'success');
-    } catch {
+  restore(text: string): boolean {
+    let hasTickets = false;
+    let valid = true;
+    const ok = this.commit((current) => {
+      const merged = mergeKapokBackup(current, text);
+      if (!merged) {
+        valid = false;
+        return null;
+      }
+      hasTickets = merged.hasTickets;
+      return merged.patch;
+    });
+    if (!valid) {
       toasts.show('Select a phone backup downloaded from Kapok.', 'error');
+      return false;
     }
+    if (ok) {
+      toasts.show(
+        hasTickets ? 'Phone data restored. Saved repairs are in Repairs.' : 'Phone data restored',
+        'success',
+      );
+    }
+    return ok;
   }
 
   get unsentMatches(): LocalScoutingEntry[] {
@@ -156,22 +137,12 @@ class LocalStandStore {
     return this.tickets.filter((t) => !t.sent);
   }
 
-  get unsentCount(): number {
-    return this.unsentMatches.length + this.unsentTickets.length;
-  }
-
-  updateProfile(patch: Partial<StandProfile>): void {
-    this.save({ profile: { ...this.profile, ...patch } });
+  updateProfile(patch: Partial<StandProfile>): boolean {
+    return this.commit((current) => ({ profile: { ...current.profile, ...patch } }));
   }
 
   applySetupBundle(setup: SetupBundle): boolean {
-    const profile = {
-      ...this.profile,
-      eventKey: setup.event_key || this.profile.eventKey,
-      eventName: setup.event_name || '',
-      teamNumber: setup.team_number || this.profile.teamNumber,
-    };
-    return this.save({ profile, schema: setup.schema, schedule: setup.schedule });
+    return this.commit((current) => applySetupToStandData(current, setup));
   }
 
   addFixTicket(input: {
@@ -191,11 +162,11 @@ class LocalStandStore {
       created_at: new Date().toISOString(),
       sent: false,
     };
-    return this.save({ tickets: [ticket, ...this.tickets] });
+    return this.commit((current) => ({ tickets: [ticket, ...current.tickets] }));
   }
 
-  deleteFixTicket(id: string): void {
-    this.save({ tickets: this.tickets.filter(row => row.id !== id) });
+  deleteFixTicket(id: string): boolean {
+    return this.commit((current) => ({ tickets: current.tickets.filter((row) => row.id !== id) }));
   }
 
   addMatchEntry(input: Omit<LocalScoutingEntry, 'id' | 'created_at' | 'sent'>): boolean {
@@ -205,58 +176,56 @@ class LocalStandStore {
       created_at: new Date().toISOString(),
       sent: false,
     };
-    return this.save({ matches: [entry, ...this.matches] });
+    return this.commit((current) => ({ matches: [entry, ...current.matches] }));
   }
 
-  deleteMatchEntry(id: string): void {
-    this.save({ matches: this.matches.filter(row => row.id !== id) });
+  deleteMatchEntry(id: string): boolean {
+    return this.commit((current) => ({ matches: current.matches.filter((row) => row.id !== id) }));
   }
 
-  buildTransferBundle(onlyUnsent = true): IngestBundle {
-    const targetTickets = onlyUnsent ? this.unsentTickets : this.tickets;
-    const targetMatches = onlyUnsent ? this.unsentMatches : this.matches;
-
-    const issues: Partial<PitIssue>[] = targetTickets.map((t) => ({
-      id: t.id,
-      title: t.title,
-      details: t.details || undefined,
-      category: t.category,
-      priority: t.priority,
-      status: 'open',
-      match_tag: t.match_tag || undefined,
-      created_at: t.created_at,
-    }));
-
-    const matches: ScoutingEntry[] = targetMatches.map(({ sent: _sent, ...rest }) => rest);
-
-    return {
-      v: 1,
-      kind: 'bundle',
-      event_key: this.profile.eventKey || undefined,
-      scout_name: this.profile.scoutName || undefined,
-      issues: issues.length > 0 ? issues : undefined,
-      matches: matches.length > 0 ? matches : undefined,
-    };
+  matchBundle(includeSent = false): IngestBundle {
+    return buildMatchBundle(
+      {
+        profile: {
+          eventKey: this.profile.eventKey,
+          scoutName: this.profile.scoutName,
+        },
+        matches: this.matches,
+      },
+      includeSent,
+    );
   }
 
-  markIdsSent(ticketIds: string[], matchIds: string[]): void {
-    const tSet = new Set(ticketIds);
+  repairBundle(includeSent = false): IngestBundle {
+    return buildRepairBundle({ tickets: this.tickets }, includeSent);
+  }
+
+  markMatchesSent(matchIds: string[]): boolean {
+    if (matchIds.length === 0) return true;
     const mSet = new Set(matchIds);
-    this.save({
-      tickets: this.tickets.map(t => tSet.has(t.id) ? { ...t, sent: true } : t),
-      matches: this.matches.map(m => mSet.has(m.id) ? { ...m, sent: true } : m),
-    });
+    return this.commit((current) => ({
+      matches: current.matches.map((m) => (mSet.has(m.id) ? { ...m, sent: true } : m)),
+    }));
   }
 
-  markAllSent(): boolean {
-    return this.save({
-      tickets: this.tickets.map(t => ({ ...t, sent: true })),
-      matches: this.matches.map(m => ({ ...m, sent: true })),
-    });
+  markRepairsSent(ticketIds: string[]): boolean {
+    if (ticketIds.length === 0) return true;
+    const tSet = new Set(ticketIds);
+    return this.commit((current) => ({
+      tickets: current.tickets.map((t) => (tSet.has(t.id) ? { ...t, sent: true } : t)),
+    }));
   }
 
-  clearSent(): boolean {
-    return this.save({ tickets: this.unsentTickets, matches: this.unsentMatches });
+  clearSentMatches(): boolean {
+    return this.commit((current) => ({
+      matches: current.matches.filter((m) => !m.sent),
+    }));
+  }
+
+  clearSentRepairs(): boolean {
+    return this.commit((current) => ({
+      tickets: current.tickets.filter((t) => !t.sent),
+    }));
   }
 }
 

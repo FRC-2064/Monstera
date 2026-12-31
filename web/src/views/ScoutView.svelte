@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, untrack } from 'svelte';
+  import { untrack } from 'svelte';
   import {
     Banner,
     Card,
@@ -8,74 +8,54 @@
     M3Modal,
     M3Select,
     M3Textarea,
-    LandscapeBand,
     SectionHeader,
     SegmentedList,
     SegmentedRow,
     SegmentedToggle,
     StatusPill,
+    StatusText,
     Switch,
     toasts,
     type SegmentedOption,
     type SelectOption,
   } from '@frc2064/ui';
+  import { phone } from '@frc2064/ui/viewport';
   import {
     CheckCircle2,
-    ChevronLeft,
-    ChevronRight,
     Minus,
-    Pause,
-    Play,
     Plus,
     QrCode,
+    RotateCcw,
     Send,
     Trash2,
+    Upload,
     Wifi,
-    Wrench,
   } from 'lucide-svelte';
+  import CompactHero from '../components/CompactHero.svelte';
   import QrScannerPanel from '../components/QrScannerPanel.svelte';
+  import TransferCard from '../components/TransferCard.svelte';
   import { api } from '../lib/api';
+  import { buildDefaultFieldValues, draftStore, type CompLevel } from '../lib/drafts.svelte';
   import { formatDateTime } from '../lib/format';
-  import { standStore } from '../lib/localdb.svelte';
-  import { encodeQrFrames, renderQrDataUrl } from '../lib/qr';
+  import { standStore, type LocalScoutingEntry } from '../lib/localdb.svelte';
   import { appStore } from '../lib/store.svelte';
-  import type { IssuePriority, SetupBundle } from '../lib/types';
-
-  let activeTab = $state<'match' | 'fix' | 'send' | 'setup'>('match');
-
-  // --- Match Scouting Form State ---
-  let matchNumber = $state(1);
-  let compLevel = $state<'qm' | 'pm' | 'sf' | 'f'>('qm');
-  let teamNumberInput = $state('');
-  let alliance = $state<'red' | 'blue'>('blue');
-  let station = $state(1);
-  let fieldValues = $state<Record<string, string | number | boolean>>({});
-
-  // --- Stand Fix Ticket Form State ---
-  let fixTitle = $state('');
-  let fixDetails = $state('');
-  let fixCategory = $state<'mechanical' | 'electrical' | 'software' | 'strategy'>('mechanical');
-  let fixPriority = $state<IssuePriority>('high');
-  let fixMatchTag = $state('');
-
-  // --- QR Transfer State ---
-  let includeAlreadySent = $state(false);
-  let qrFrames = $state<string[]>([]);
-  let qrDataUrls = $state<string[]>([]);
-  let qrFrameIndex = $state(0);
-  let qrPlaying = $state(true);
-  let qrIntervalMs = $state(1100);
-  let qrTimer: ReturnType<typeof setInterval> | null = null;
-  let uploadingWifi = $state(false);
+  import type { ScoutingField, SetupBundle } from '../lib/types';
 
   // --- Phone Setup Scanner Modal ---
   let setupScanOpen = $state(false);
   let syncingSetup = $state(false);
+  let confirmReset = $state(false);
+  let confirmDeleteId = $state<string | null>(null);
+  let teamInputEl = $state<HTMLInputElement | null>(null);
+  let resetTimer: ReturnType<typeof setTimeout> | null = null;
 
   const tabOptions = $derived<SegmentedOption[]>([
     { value: 'match', label: 'Match' },
-    { value: 'fix', label: 'Log a fix' },
-    { value: 'send', label: 'Transfer' },
+    {
+      value: 'send',
+      label: 'Transfer',
+      badge: standStore.unsentMatches.length || undefined,
+    },
     { value: 'setup', label: 'Setup' },
   ]);
 
@@ -96,21 +76,15 @@
     { value: 'f', label: 'Final' },
   ];
 
-  const fixCategoryOptions: SegmentedOption[] = [
-    { value: 'mechanical', label: 'Mechanical' },
-    { value: 'electrical', label: 'Electrical' },
-    { value: 'software', label: 'Software' },
-    { value: 'strategy', label: 'Strategy' },
-  ];
-
-  const fixPriorityOptions: SegmentedOption[] = [
-    { value: 'high', label: 'High' },
-    { value: 'normal', label: 'Normal' },
-    { value: 'low', label: 'Low' },
-  ];
+  const compShortMap: Record<CompLevel, string> = {
+    qm: 'Q',
+    pm: 'P',
+    sf: 'SF',
+    f: 'F',
+  };
 
   const sections = $derived.by(() => {
-    const map = new Map<string, typeof standStore.schema.fields>();
+    const map = new Map<string, ScoutingField[]>();
     for (const f of standStore.schema.fields) {
       const sec = f.section || 'General';
       if (!map.has(sec)) map.set(sec, []);
@@ -119,169 +93,198 @@
     return Array.from(map.entries());
   });
 
-  function initFieldValues() {
-    const next: Record<string, string | number | boolean> = {};
-    for (const f of standStore.schema.fields) {
-      if (f.type === 'counter') next[f.key] = f.min ?? 0;
-      else if (f.type === 'toggle') next[f.key] = false;
-      else if (f.type === 'rating') next[f.key] = 3;
-      else if (f.type === 'select') next[f.key] = f.options?.[0] ?? '';
-      else next[f.key] = '';
-    }
-    fieldValues = next;
-  }
+  const heroDescription = $derived(
+    `${standStore.profile.eventName || standStore.profile.eventKey || 'Offline local storage'}${standStore.profile.scoutName ? ` · Scout: ${standStore.profile.scoutName}` : ''}${standStore.profile.station ? ` · ${standStore.profile.station}` : ''}`,
+  );
 
-  $effect(() => {
-    // Keep defaults aligned when a setup QR replaces the form.
-    void standStore.schema;
-    untrack(initFieldValues);
+  const mobileHeroMeta = $derived.by(() => {
+    const parts: string[] = [];
+    if (standStore.profile.eventName || standStore.profile.eventKey) {
+      parts.push(standStore.profile.eventName || standStore.profile.eventKey);
+    }
+    if (standStore.profile.scoutName) parts.push(standStore.profile.scoutName);
+    if (!parts.length) {
+      return standStore.schedule.length > 0
+        ? `${standStore.schedule.length} matches cached`
+        : 'Offline on device';
+    }
+    return parts.join(' · ');
   });
 
-  // Auto-populate team number & alliance from cached schedule when matchNumber or station changes
+  const scheduledTeam = $derived.by(() => {
+    const st = standStore.profile.station;
+    if (!st) return '';
+    const [col, numStr] = st.split(' ');
+    const colLower = col.toLowerCase();
+    const stNum = Number(numStr);
+    if ((colLower !== 'red' && colLower !== 'blue') || !(stNum >= 1 && stNum <= 3)) return '';
+    const scheduled = standStore.schedule.find(
+      (m) => m.m === Number(draftStore.matchNumber) && (!m.c || m.c === draftStore.compLevel),
+    );
+    if (!scheduled) return '';
+    const list = colLower === 'red' ? scheduled.r : scheduled.b;
+    return list?.[stNum - 1] ?? '';
+  });
+
+  const matchShortTag = $derived(`${compShortMap[draftStore.compLevel]}${draftStore.matchNumber}`);
+
+  const hasModifiedFields = $derived.by(() => {
+    const defaults = buildDefaultFieldValues(standStore.schema);
+    return standStore.schema.fields.some(
+      (f) => draftStore.fieldValues[f.key] !== defaults[f.key],
+    );
+  });
+
+  $effect(() => {
+    // Keep defaults aligned when a setup QR replaces the form without losing compatible drafts.
+    const schema = standStore.schema;
+    untrack(() => draftStore.syncSchema(schema));
+  });
+
+  // Auto-populate team number & alliance from cached schedule when matchNumber, compLevel, or station changes
   $effect(() => {
     const st = standStore.profile.station;
-    if (st) {
-      const [col, numStr] = st.split(' ');
-      const colLower = col.toLowerCase();
-      if (colLower === 'red' || colLower === 'blue') alliance = colLower;
-      const stNum = Number(numStr);
-      if (stNum >= 1 && stNum <= 3) station = stNum;
+    const mNum = Number(draftStore.matchNumber);
+    const cLvl = draftStore.compLevel;
+    const sched = standStore.schedule;
+    if (!st) return;
 
-      const scheduled = standStore.schedule.find(
-        (m) => m.m === Number(matchNumber) && (!m.c || m.c === compLevel),
-      );
-      if (scheduled) {
-        const list = alliance === 'red' ? scheduled.r : scheduled.b;
-        if (list?.[station - 1]) {
-          teamNumberInput = list[station - 1];
-        }
-      }
+    const [col, numStr] = st.split(' ');
+    const colLower = col.toLowerCase();
+    let nextAlliance = untrack(() => draftStore.alliance);
+    if (colLower === 'red' || colLower === 'blue') {
+      nextAlliance = colLower;
+      draftStore.alliance = colLower;
+    }
+    let nextStation = untrack(() => draftStore.station);
+    const stNum = Number(numStr);
+    if (stNum >= 1 && stNum <= 3) {
+      nextStation = stNum;
+      draftStore.station = stNum;
+    }
+
+    const scheduled = sched.find((m) => m.m === mNum && (!m.c || m.c === cLvl));
+    const list = scheduled ? (nextAlliance === 'red' ? scheduled.r : scheduled.b) : undefined;
+    const targetTeam = list?.[nextStation - 1] ?? '';
+    if (!targetTeam) return;
+
+    const autoKey = `${st}|${cLvl}|${mNum}|${targetTeam}`;
+    const currentTeam = untrack(() => draftStore.teamNumberInput);
+    const prevKey = untrack(() => draftStore.lastAutoFillKey);
+    if (!currentTeam || prevKey !== autoKey) {
+      draftStore.teamNumberInput = targetTeam;
+      draftStore.lastAutoFillKey = autoKey;
+      draftStore.persist();
     }
   });
 
   // Apply the laptop setup once on first use. An empty event has no schedule.
   let initialized = false;
   $effect(() => {
-    if (!initialized && appStore.snapshot && !standStore.profile.eventKey && !standStore.schedule.length && !standStore.matches.length && !standStore.tickets.length) {
+    if (
+      !initialized &&
+      appStore.snapshot &&
+      !standStore.profile.eventKey &&
+      !standStore.schedule.length &&
+      !standStore.matches.length
+    ) {
       initialized = true;
       void pullSetup(true);
     }
   });
 
+  function setFieldValue(key: string, value: string | number | boolean) {
+    draftStore.fieldValues = { ...draftStore.fieldValues, [key]: value };
+    draftStore.persist();
+  }
+
   function stepCounter(key: string, delta: number, min = 0, max = 99) {
-    const cur = Number(fieldValues[key] ?? 0);
+    const cur = Number(draftStore.fieldValues[key] ?? 0);
     const next = Math.max(min, Math.min(max, cur + delta));
-    fieldValues = { ...fieldValues, [key]: next };
+    if (next === cur) return;
+    setFieldValue(key, next);
+  }
+
+  function stepMatchNumber(delta: number) {
+    const cur = Number(draftStore.matchNumber) || 1;
+    const next = Math.max(1, Math.min(200, cur + delta));
+    if (next === cur) return;
+    draftStore.matchNumber = next;
+    draftStore.persist();
+  }
+
+  function clearConfirmReset() {
+    confirmReset = false;
+    if (resetTimer) {
+      clearTimeout(resetTimer);
+      resetTimer = null;
+    }
+  }
+
+  function handleClearForm() {
+    if (hasModifiedFields && !confirmReset) {
+      confirmReset = true;
+      if (resetTimer) clearTimeout(resetTimer);
+      resetTimer = setTimeout(() => {
+        confirmReset = false;
+        resetTimer = null;
+      }, 3200);
+      return;
+    }
+    clearConfirmReset();
+    draftStore.resetMatchFields(standStore.schema);
+    toasts.show('Cleared current match fields', 'info');
+  }
+
+  function useSegmentedForSelect(options: string[] | undefined): boolean {
+    if (!options || options.length === 0 || options.length > 4) return false;
+    const maxLen = Math.max(...options.map((o) => o.length));
+    const totalLen = options.reduce((sum, o) => sum + o.length, 0);
+    return maxLen <= 10 && totalLen <= 28;
   }
 
   function submitMatch(e: SubmitEvent) {
     e.preventDefault();
-    const teamNum = Number(teamNumberInput);
+    const teamNum = Number(draftStore.teamNumberInput);
     if (!teamNum || teamNum <= 0) {
       toasts.show('Enter a valid team number to scout', 'error');
+      teamInputEl?.focus();
+      teamInputEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
     }
     const labelPrefix =
-      compLevel === 'pm' ? 'Practice' : compLevel === 'sf' ? 'Playoff' : compLevel === 'f' ? 'Final' : 'Qualification';
-    if (!standStore.addMatchEntry({
-      event_key: standStore.profile.eventKey || undefined,
-      match_label: `${labelPrefix} ${matchNumber}`,
-      comp_level: compLevel,
-      match_number: Number(matchNumber) || 1,
-      team_number: teamNum,
-      alliance,
-      station,
-      scout_name: standStore.profile.scoutName || undefined,
-      schema_id: standStore.schema.id,
-      values: { ...fieldValues },
-    })) return;
-
-    toasts.show(`Saved Team ${teamNum} · ${labelPrefix} ${matchNumber} locally`, 'success');
-    matchNumber = Number(matchNumber) + 1;
-    if (!standStore.profile.station) {
-      teamNumberInput = '';
-    }
-    initFieldValues();
-  }
-
-  function submitFixTicket(e: SubmitEvent) {
-    e.preventDefault();
-    if (!fixTitle.trim()) return;
-    if (!standStore.addFixTicket({
-      title: fixTitle,
-      details: fixDetails,
-      category: fixCategory,
-      priority: fixPriority,
-      match_tag: fixMatchTag || `Q${matchNumber}`,
-    })) return;
-    toasts.show('Fix saved on this device', 'success');
-    fixTitle = '';
-    fixDetails = '';
-  }
-
-  let qrGeneration = 0;
-  async function rebuildQrCodes() {
-    const generation = ++qrGeneration;
-    const bundle = standStore.buildTransferBundle(!includeAlreadySent);
-    const hasData = (bundle.issues?.length ?? 0) > 0 || (bundle.matches?.length ?? 0) > 0;
-    if (!hasData) {
-      qrFrames = [];
-      qrDataUrls = [];
-      qrFrameIndex = 0;
-      stopQrLoop();
+      draftStore.compLevel === 'pm'
+        ? 'Practice'
+        : draftStore.compLevel === 'sf'
+          ? 'Playoff'
+          : draftStore.compLevel === 'f'
+            ? 'Final'
+            : 'Qualification';
+    if (
+      !standStore.addMatchEntry({
+        event_key: standStore.profile.eventKey || undefined,
+        match_label: `${labelPrefix} ${draftStore.matchNumber}`,
+        comp_level: draftStore.compLevel,
+        match_number: Number(draftStore.matchNumber) || 1,
+        team_number: teamNum,
+        alliance: draftStore.alliance,
+        station: draftStore.station,
+        scout_name: standStore.profile.scoutName || undefined,
+        schema_id: standStore.schema.id,
+        values: { ...draftStore.fieldValues },
+      })
+    ) {
       return;
     }
-    const frames = encodeQrFrames(bundle);
-    const urls = await Promise.all(frames.map((f) => renderQrDataUrl(f)));
-    if (generation !== qrGeneration || activeTab !== 'send') return;
-    qrFrames = frames;
-    qrDataUrls = urls;
-    qrFrameIndex = 0;
-    restartQrLoop();
-  }
 
-  function stopQrLoop() {
-    if (qrTimer) {
-      clearInterval(qrTimer);
-      qrTimer = null;
+    clearConfirmReset();
+    toasts.show(`Saved Team ${teamNum} · ${labelPrefix} ${draftStore.matchNumber} locally`, 'success');
+    draftStore.matchNumber = (Number(draftStore.matchNumber) || 1) + 1;
+    if (!standStore.profile.station) {
+      draftStore.teamNumberInput = '';
     }
-  }
-
-  function restartQrLoop() {
-    stopQrLoop();
-    if (qrPlaying && qrFrames.length > 1) {
-      qrTimer = setInterval(() => {
-        qrFrameIndex = (qrFrameIndex + 1) % qrFrames.length;
-      }, qrIntervalMs);
-    }
-  }
-
-  $effect(() => {
-    if (activeTab === 'send') {
-      void rebuildQrCodes().catch(() => toasts.show('Could not create the transfer QR. Your entries are saved.', 'error'));
-    } else {
-      stopQrLoop();
-    }
-  });
-
-  onDestroy(() => { qrGeneration++; stopQrLoop(); });
-
-  async function uploadDirectToPit() {
-    if (!appStore.snapshot) return;
-    const bundle = standStore.buildTransferBundle(!includeAlreadySent);
-    const issueIds = (bundle.issues ?? []).map((i) => i.id!).filter(Boolean);
-    const matchIds = (bundle.matches ?? []).map((m) => m.id).filter(Boolean);
-    if (issueIds.length === 0 && matchIds.length === 0) return;
-
-    uploadingWifi = true;
-    try {
-      const res = await appStore.ingestBundle(bundle, 'lan');
-      if (res) {
-        standStore.markIdsSent(issueIds, matchIds);
-      }
-    } finally {
-      uploadingWifi = false;
-    }
+    draftStore.resetMatchFields(standStore.schema);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   async function pullSetup(silent = false) {
@@ -298,7 +301,10 @@
       }
     } catch (err) {
       if (!silent) {
-        toasts.show(err instanceof Error ? err.message : 'Failed to load setup from scouting laptop', 'error');
+        toasts.show(
+          err instanceof Error ? err.message : 'Failed to load setup from scouting laptop',
+          'error',
+        );
       }
     } finally {
       syncingSetup = false;
@@ -307,8 +313,13 @@
 
   function handleSetupScanned(payload: unknown) {
     const setup = payload as SetupBundle;
-    if (setup?.kind !== 'setup' || setup.v !== 1 || !Array.isArray(setup.schema?.fields) ||
-        !setup.schema.fields.length || !Array.isArray(setup.schedule)) {
+    if (
+      setup?.kind !== 'setup' ||
+      setup.v !== 1 ||
+      !Array.isArray(setup.schema?.fields) ||
+      !setup.schema.fields.length ||
+      !Array.isArray(setup.schedule)
+    ) {
       toasts.show('That QR code is not a Monstera setup QR', 'error');
       return;
     }
@@ -319,128 +330,311 @@
       'success',
     );
   }
+
+  function summarizeMatchValues(entry: LocalScoutingEntry): {
+    items: Array<{ label: string; value: string }>;
+    notes: string[];
+  } {
+    const items: Array<{ label: string; value: string }> = [];
+    const notes: string[] = [];
+    const seen = new Set<string>();
+
+    for (const f of standStore.schema.fields) {
+      if (!Object.prototype.hasOwnProperty.call(entry.values, f.key)) continue;
+      seen.add(f.key);
+      const raw = entry.values[f.key];
+      if (f.type === 'text') {
+        const txt = String(raw ?? '').trim();
+        if (txt) notes.push(`${f.label}: ${txt}`);
+      } else if (f.type === 'toggle') {
+        if (raw) items.push({ label: f.label, value: 'Yes' });
+      } else if (f.type === 'counter') {
+        const n = Number(raw ?? 0);
+        if (n !== 0) items.push({ label: f.label, value: String(n) });
+      } else if (f.type === 'rating') {
+        items.push({ label: f.label, value: `${raw}/5` });
+      } else if (raw !== '' && raw !== null && raw !== undefined) {
+        items.push({ label: f.label, value: String(raw) });
+      }
+    }
+
+    // Include any extra keys from an older/custom schema cleanly.
+    for (const [key, raw] of Object.entries(entry.values)) {
+      if (seen.has(key)) continue;
+      if (typeof raw === 'string' && raw.trim()) {
+        items.push({ label: key, value: raw.trim() });
+      } else if (typeof raw === 'boolean' && raw) {
+        items.push({ label: key, value: 'Yes' });
+      } else if (typeof raw === 'number' && raw !== 0) {
+        items.push({ label: key, value: String(raw) });
+      }
+    }
+
+    return { items, notes };
+  }
 </script>
 
-<div class="space-y-6">
-  <LandscapeBand variant="monstera"
+<div class="space-y-3 sm:space-y-5">
+  <CompactHero
     title="Stand scout"
-    description={`${standStore.profile.eventName || standStore.profile.eventKey || 'Offline local storage'}${standStore.profile.scoutName ? ` · Scout: ${standStore.profile.scoutName}` : ''}${standStore.profile.station ? ` · ${standStore.profile.station}` : ''}`}
+    description={heroDescription}
+    mobileMeta={mobileHeroMeta}
   >
-    <div class="flex flex-wrap items-center gap-2">
-      <button
-        type="button"
-        class="btn btn-filled"
-        onclick={() => (activeTab = 'send')}
-      >
-        <QrCode size={18} />
-        <span class="type-num">Transfer ({standStore.unsentCount})</span>
-      </button>
-    </div>
-  </LandscapeBand>
+    {#snippet badge()}
+      {#if standStore.profile.station}
+        <StatusPill
+          tone={standStore.profile.station.toLowerCase().startsWith('red') ? 'error' : 'info'}
+          size="sm"
+        >
+          {standStore.profile.station}
+        </StatusPill>
+      {/if}
+    {/snippet}
+  </CompactHero>
 
-  <div class="overflow-x-auto pb-1">
-    <SegmentedToggle options={tabOptions} bind:value={activeTab} ariaLabel="Stand scout tabs" />
-  </div>
+  <SegmentedToggle
+    responsive
+    options={tabOptions}
+    bind:value={draftStore.scoutTab}
+    onchange={() => {
+      confirmDeleteId = null;
+      draftStore.persist();
+    }}
+    ariaLabel="Stand scout tabs"
+  />
 
-  <!-- TAB 1: MATCH SCOUTING -->
-  {#if activeTab === 'match'}
-    <form class="space-y-6" onsubmit={submitMatch}>
-      <Card class="space-y-4">
-        <SectionHeader
-          title="Match & robot"
-          subtitle={standStore.schedule.length > 0
-            ? 'Team auto-fills from your loaded event schedule'
-            : 'Enter match number and team being scouted'}
-        />
-        <div class="grid gap-3 sm:grid-cols-4">
-          <M3Select label="Match type" bind:value={compLevel} options={compLevelOptions} />
-          <M3Input label="Match #" type="number" min={1} max={200} bind:value={matchNumber} required />
-          <M3Input label="Team #" type="number" min={1} max={25599} bind:value={teamNumberInput} required placeholder="2064" />
+  {#if draftStore.scoutTab === 'match'}
+    <form
+      id="scout-match-form"
+      class="space-y-3 sm:space-y-5"
+      onsubmit={submitMatch}
+    >
+      <Card padding={phone.current ? 'sm' : 'md'} class="space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="min-w-0">
+            <h2 class={phone.current ? 'type-title' : 'type-title-lg'}>Match &amp; robot</h2>
+            {#if !phone.current}
+              <p class="type-body-sm" style="color: var(--color-on-surface-variant)">
+                {standStore.schedule.length > 0
+                  ? 'Team auto-fills from your loaded event schedule'
+                  : 'Enter match number and team being scouted'}
+              </p>
+            {/if}
+          </div>
+          {#if scheduledTeam}
+            <StatusText label="Schedule auto-fill" tone="teal" mode="inline" />
+          {:else if standStore.schedule.length > 0 && !standStore.profile.station}
+            <button
+              type="button"
+              class="btn btn-text btn-sm"
+              onclick={() => {
+                draftStore.scoutTab = 'setup';
+                draftStore.persist();
+              }}
+            >
+              Set station
+            </button>
+          {/if}
+        </div>
+
+        <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4 sm:gap-3">
           <M3Select
-            label="Alliance"
-            bind:value={alliance}
-            options={[
-              { value: 'red', label: 'Red alliance' },
-              { value: 'blue', label: 'Blue alliance' },
-            ]}
+            label="Match type"
+            bind:value={draftStore.compLevel}
+            options={compLevelOptions}
+            onchange={() => draftStore.persist()}
           />
+
+          <div class="field">
+            <label for="inp_match_number" class="field-label">
+              Match # <span style="color: var(--color-error)">*</span>
+            </label>
+            <div class="flex items-center gap-1.5">
+              <button
+                type="button"
+                class="btn btn-secondary stepper-btn"
+                disabled={Number(draftStore.matchNumber) <= 1}
+                onclick={() => stepMatchNumber(-1)}
+                title="Previous match"
+                aria-label="Previous match"
+              >
+                <Minus size={16} />
+              </button>
+              <input
+                id="inp_match_number"
+                type="number"
+                inputmode="numeric"
+                min={1}
+                max={200}
+                required
+                bind:value={draftStore.matchNumber}
+                oninput={() => draftStore.persist()}
+                class="text-input type-num min-w-0 flex-1 px-2 text-center font-medium"
+              />
+              <button
+                type="button"
+                class="btn btn-tonal stepper-btn"
+                disabled={Number(draftStore.matchNumber) >= 200}
+                onclick={() => stepMatchNumber(1)}
+                title="Next match"
+                aria-label="Next match"
+              >
+                <Plus size={16} />
+              </button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="inp_team_number" class="field-label">
+              Team # <span style="color: var(--color-error)">*</span>
+            </label>
+            <input
+              bind:this={teamInputEl}
+              id="inp_team_number"
+              type="number"
+              inputmode="numeric"
+              min={1}
+              max={25599}
+              required
+              placeholder="2064"
+              bind:value={draftStore.teamNumberInput}
+              oninput={() => draftStore.persist()}
+              class="text-input type-num font-medium"
+            />
+          </div>
+
+          <div class="field">
+            <span class="field-label">Alliance</span>
+            <div class="alliance-toggle" role="group" aria-label="Alliance">
+              <button
+                type="button"
+                class={`alliance-btn ${draftStore.alliance === 'red' ? 'is-red' : ''}`}
+                aria-pressed={draftStore.alliance === 'red'}
+                onclick={() => {
+                  draftStore.alliance = 'red';
+                  draftStore.persist();
+                }}
+              >
+                Red
+              </button>
+              <button
+                type="button"
+                class={`alliance-btn ${draftStore.alliance === 'blue' ? 'is-blue' : ''}`}
+                aria-pressed={draftStore.alliance === 'blue'}
+                onclick={() => {
+                  draftStore.alliance = 'blue';
+                  draftStore.persist();
+                }}
+              >
+                Blue
+              </button>
+            </div>
+          </div>
         </div>
       </Card>
 
       {#each sections as [sectionName, fields] (sectionName)}
-        <Card class="space-y-4">
-          <SectionHeader title={sectionName} />
-          <div class="grid gap-3 sm:grid-cols-2">
+        <Card padding={phone.current ? 'sm' : 'md'} class="space-y-2.5 sm:space-y-3.5">
+          <h2 class={phone.current ? 'type-title' : 'type-title-lg'}>{sectionName}</h2>
+          <div class="grid gap-2.5 sm:grid-cols-2 sm:gap-3">
             {#each fields as field (field.key)}
               {#if field.type === 'counter'}
-                <Card variant="recessed" padding="sm" class="flex items-center justify-between gap-3">
-                  <div class="min-w-0">
-                    <p class="type-title">{field.label}</p>
+                {@const count = Number(draftStore.fieldValues[field.key] ?? 0)}
+                {@const minVal = field.min ?? 0}
+                {@const maxVal = field.max ?? 99}
+                <Card variant="recessed" padding="sm" class="flex items-center justify-between gap-2.5">
+                  <div class="min-w-0 flex-1">
+                    <p class="type-title leading-snug">{field.label}</p>
                     {#if field.points}
                       <p class="type-body-sm type-num" style="color: var(--color-on-surface-subtle)">
-                        {field.points} pts each
+                        +{field.points} pts each
                       </p>
                     {/if}
                   </div>
-                  <div class="flex items-center gap-2 shrink-0">
+                  <div class="flex shrink-0 items-center gap-2">
                     <button
                       type="button"
-                      class="btn btn-secondary"
-                      onclick={() => stepCounter(field.key, -1, field.min ?? 0, field.max ?? 99)}
+                      class="btn btn-secondary counter-btn"
+                      disabled={count <= minVal}
+                      onclick={() => stepCounter(field.key, -1, minVal, maxVal)}
                       title={`Decrease ${field.label}`}
                       aria-label={`Decrease ${field.label}`}
                     >
-                      <Minus size={18} />
+                      <Minus size={20} />
                     </button>
-                    <span class="type-metric type-num w-10 text-center">
-                      {Number(fieldValues[field.key] ?? 0)}
+                    <span class="type-metric type-num min-w-[2.2ch] text-center font-medium">
+                      {count}
                     </span>
                     <button
                       type="button"
-                      class="btn btn-tonal"
-                      onclick={() => stepCounter(field.key, 1, field.min ?? 0, field.max ?? 99)}
+                      class="btn btn-tonal counter-btn"
+                      disabled={count >= maxVal}
+                      onclick={() => stepCounter(field.key, 1, minVal, maxVal)}
                       title={`Increase ${field.label}`}
                       aria-label={`Increase ${field.label}`}
                     >
-                      <Plus size={18} />
+                      <Plus size={20} />
                     </button>
                   </div>
                 </Card>
               {:else if field.type === 'toggle'}
-                <Card variant="recessed" padding="sm" class="flex items-center justify-between">
+                <Card variant="recessed" padding="sm" class="flex min-h-[54px] items-center">
                   <Switch
-                    checked={Boolean(fieldValues[field.key])}
+                    class="w-full"
+                    checked={Boolean(draftStore.fieldValues[field.key])}
                     label={field.label}
-                    onchange={(v) => (fieldValues = { ...fieldValues, [field.key]: v })}
+                    description={field.points ? `+${field.points} pts` : undefined}
+                    onchange={(v) => setFieldValue(field.key, v)}
                   />
                 </Card>
               {:else if field.type === 'rating'}
                 <Card variant="recessed" padding="sm" class="space-y-2">
-                  <p class="type-title">{field.label}</p>
+                  <div class="flex items-center justify-between gap-2">
+                    <p class="type-title leading-snug">{field.label}</p>
+                    <span class="type-label type-num" style="color: var(--color-on-surface-variant)">
+                      {draftStore.fieldValues[field.key] ?? 3} / 5
+                    </span>
+                  </div>
                   <SegmentedToggle
+                    class="field-segmented"
                     ariaLabel={field.label}
-                    value={String(fieldValues[field.key] ?? 3)}
-                    onchange={(v) => (fieldValues = { ...fieldValues, [field.key]: Number(v) })}
+                    value={String(draftStore.fieldValues[field.key] ?? 3)}
+                    onchange={(v) => setFieldValue(field.key, Number(v))}
                     options={[1, 2, 3, 4, 5].map((n) => ({ value: String(n), label: String(n) }))}
                   />
                 </Card>
               {:else if field.type === 'select'}
                 <Card variant="recessed" padding="sm" class="space-y-2">
-                  <p class="type-title">{field.label}</p>
-                  {#if (field.options?.length ?? 0) <= 4}
+                  <p class="type-title leading-snug">{field.label}</p>
+                  {#if useSegmentedForSelect(field.options)}
                     <SegmentedToggle
+                      class="field-segmented"
                       ariaLabel={field.label}
-                      value={String(fieldValues[field.key] ?? field.options?.[0] ?? '')}
-                      onchange={(v) => (fieldValues = { ...fieldValues, [field.key]: v })}
+                      value={String(draftStore.fieldValues[field.key] ?? field.options?.[0] ?? '')}
+                      onchange={(v) => setFieldValue(field.key, v)}
                       options={(field.options ?? []).map((o) => ({ value: o, label: o }))}
                     />
+                  {:else if (field.options?.length ?? 0) <= 6}
+                    <div class="choice-grid" role="group" aria-label={field.label}>
+                      {#each field.options ?? [] as opt (opt)}
+                        {@const active = String(draftStore.fieldValues[field.key] ?? field.options?.[0] ?? '') === opt}
+                        <button
+                          type="button"
+                          class="choice-pill"
+                          aria-pressed={active}
+                          onclick={() => setFieldValue(field.key, opt)}
+                        >
+                          {opt}
+                        </button>
+                      {/each}
+                    </div>
                   {:else}
                     <M3Select
-                      value={String(fieldValues[field.key] ?? '')}
+                      value={String(draftStore.fieldValues[field.key] ?? '')}
                       options={(field.options ?? []).map((o) => ({ value: o, label: o }))}
                       onchange={(e) => {
                         const target = e.currentTarget as HTMLSelectElement;
-                        fieldValues = { ...fieldValues, [field.key]: target.value };
+                        setFieldValue(field.key, target.value);
                       }}
                     />
                   {/if}
@@ -449,10 +643,10 @@
                 <div class="sm:col-span-2">
                   <M3Textarea
                     label={field.label}
-                    rows={3}
-                    value={String(fieldValues[field.key] ?? '')}
+                    rows={phone.current ? 2 : 3}
+                    value={String(draftStore.fieldValues[field.key] ?? '')}
                     placeholder="Driver habits, cycle speed, intake issues, climb reliability…"
-                    oninput={(e) => (fieldValues = { ...fieldValues, [field.key]: e.currentTarget.value })}
+                    oninput={(e) => setFieldValue(field.key, e.currentTarget.value)}
                   />
                 </div>
               {/if}
@@ -461,276 +655,181 @@
         </Card>
       {/each}
 
-      <div class="flex flex-wrap items-center justify-end gap-3">
-        <button type="button" class="btn btn-secondary" onclick={initFieldValues}>
-          Clear form
+      <!-- Desktop primary action row -->
+      <div class="hidden flex-wrap items-center justify-end gap-3 md:flex">
+        <button type="button" class="btn btn-secondary" onclick={handleClearForm}>
+          {confirmReset ? 'Confirm clear' : 'Clear form'}
         </button>
         <button type="submit" class="btn btn-filled">
           <CheckCircle2 size={18} />
           <span>Save match locally &amp; advance</span>
         </button>
       </div>
-    </form>
 
-  <!-- TAB 2: QUICK STAND-TO-PIT FIX TICKET LOGGER -->
-  {:else if activeTab === 'fix'}
-    <div class="grid grid-cols-1 gap-6 lg:grid-cols-12">
-      <form class="lg:col-span-7" onsubmit={submitFixTicket}>
-        <Card class="space-y-4">
-          <SectionHeader
-            title="Log something to fix in the pit"
-            subtitle="Saved offline on your phone — scan with Monstera and send fixes to Kapok"
-          />
-
-          <M3Input
-            label="What needs fixing?"
-            bind:value={fixTitle}
-            required
-            placeholder="Left intake wheel slipping on ground pickup"
-          />
-
-          <div class="grid gap-3 sm:grid-cols-2">
-            <div class="space-y-1.5">
-              <span class="type-label" style="color: var(--color-on-surface-variant)">Category</span>
-              <SegmentedToggle options={fixCategoryOptions} bind:value={fixCategory} ariaLabel="Fix category" />
-            </div>
-
-            <div class="space-y-1.5">
-              <span class="type-label" style="color: var(--color-on-surface-variant)">Priority</span>
-              <SegmentedToggle options={fixPriorityOptions} bind:value={fixPriority} ariaLabel="Fix priority" />
-            </div>
-          </div>
-
-          <M3Input
-            label="Match observed"
-            bind:value={fixMatchTag}
-            placeholder={`Q${matchNumber}`}
-          />
-
-          <M3Textarea
-            label="Extra details / symptoms (optional)"
-            bind:value={fixDetails}
-            rows={3}
-            placeholder="Happened twice during teleop right after hard collision near source…"
-          />
-
-          <div class="flex items-center justify-end gap-2 pt-1">
-            <button type="submit" class="btn btn-filled">
-              <Wrench size={17} />
-              <span>Save fix ticket</span>
-            </button>
-          </div>
-        </Card>
-      </form>
-
-      <div class="lg:col-span-5 space-y-3">
-        <SectionHeader
-          title="Queued on this device"
-          subtitle={`${standStore.unsentTickets.length} waiting to send · ${standStore.tickets.length} total`}
-        />
-        {#if standStore.tickets.length === 0}
-          <EmptyState
-            title="No fix tickets logged yet"
-            description="Log anything broken or loose while watching a match, then bring your phone back to the pit."
-            icon={Wrench}
-          />
-        {:else}
-          <SegmentedList ariaLabel="Local stand fix tickets">
-            {#each standStore.tickets as t (t.id)}
-              <SegmentedRow
-                meta={`${t.category} · ${t.match_tag || 'No match'} · ${formatDateTime(t.created_at)}`}
-                title={t.title}
-                subtitle={t.details}
-              >
-                {#snippet trailing()}
-                  <div class="flex items-center gap-1.5">
-                    <StatusPill tone={t.priority === 'high' ? 'error' : 'primary'} size="sm">{t.priority}</StatusPill>
-                    <StatusPill tone={t.sent ? 'success' : 'warning'} size="sm">
-                      {t.sent ? 'Sent' : 'Unsent'}
-                    </StatusPill>
-                    <button
-                      type="button"
-                      class="btn btn-secondary"
-                      onclick={() => standStore.deleteFixTicket(t.id)}
-                      title="Delete ticket" aria-label="Delete ticket"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                {/snippet}
-              </SegmentedRow>
-            {/each}
-          </SegmentedList>
-        {/if}
-      </div>
-    </div>
-
-  <!-- TAB 3: SEND TO PIT (QR CODE + DIRECT PIT WI-FI) -->
-  {:else if activeTab === 'send'}
-    <div class="grid grid-cols-1 gap-6 lg:grid-cols-12">
-      <Card class="lg:col-span-7 flex flex-col items-center gap-4">
-        <div class="w-full flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 class="type-headline">Scan at the scouting laptop</h2>
-            <p class="type-body-sm" style="color: var(--color-on-surface-variant)">
-              Works with a USB 2D barcode scanner or the scouting laptop webcam — 100% offline
-            </p>
-          </div>
-          <Switch
-            bind:checked={includeAlreadySent}
-            label="Include sent items"
-            size="sm"
-          />
-        </div>
-
-        {#if qrDataUrls.length === 0}
-          <EmptyState
-            title="Nothing waiting to transfer"
-            description="Scout a match or log a pit fix first, or toggle 'Include sent items' to re-generate a QR code."
-            icon={QrCode}
-          />
-        {:else}
-          <!-- White quiet-zone QR card for reliable barcode scanning in dark mode -->
-          <div class="w-full max-w-[340px]">
-            <img
-              src={qrDataUrls[qrFrameIndex]}
-              alt={`Monstera transfer QR frame ${qrFrameIndex + 1} of ${qrDataUrls.length}`}
-              class="block h-auto w-full max-w-[340px]"
-            />
-          </div>
-
-          {#if qrDataUrls.length > 1}
-            <div class="flex flex-wrap items-center justify-center gap-2">
-              <button
-                type="button"
-                class="btn btn-secondary"
-                onclick={() => {
-                  qrPlaying = false;
-                  stopQrLoop();
-                  qrFrameIndex = (qrFrameIndex - 1 + qrDataUrls.length) % qrDataUrls.length;
-                }}
-                title="Previous QR frame" aria-label="Previous QR frame"
-              >
-                <ChevronLeft size={16} />
-              </button>
-
-              <StatusPill tone="info" size="md">
-                <span class="type-num">Frame {qrFrameIndex + 1} / {qrDataUrls.length}</span>
-              </StatusPill>
-
-              <button
-                type="button"
-                class="btn btn-secondary"
-                onclick={() => {
-                  qrPlaying = false;
-                  stopQrLoop();
-                  qrFrameIndex = (qrFrameIndex + 1) % qrDataUrls.length;
-                }}
-                title="Next QR frame" aria-label="Next QR frame"
-              >
-                <ChevronRight size={16} />
-              </button>
-
-              <button
-                type="button"
-                class="btn btn-tonal"
-                onclick={() => {
-                  qrPlaying = !qrPlaying;
-                  restartQrLoop();
-                }}
-              >
-                {#if qrPlaying}
-                  <Pause size={15} />
-                  <span>Pause</span>
-                {:else}
-                  <Play size={15} />
-                  <span>Auto-cycle</span>
-                {/if}
-              </button>
-            </div>
-            <p class="type-body-sm text-center" style="color: var(--color-on-surface-variant)">
-              Using a handheld barcode scanner? Pause and step through each frame, or hold steady while auto-cycling.
-            </p>
-          {:else}
-            <StatusPill tone="success" size="sm">Single-scan QR code</StatusPill>
-          {/if}
-
-          <div class="flex flex-wrap items-center justify-center gap-2 pt-2">
-            {#if appStore.snapshot}
-              <button
-                type="button"
-                class="btn btn-filled"
-                disabled={uploadingWifi}
-                onclick={uploadDirectToPit}
-              >
-                <Wifi size={16} />
-                <span>{uploadingWifi ? 'Uploading…' : 'Upload directly over local Wi-Fi'}</span>
-              </button>
-            {/if}
+      {#if phone.current}
+        <div class="mobile-action-bar" role="region" aria-label="Match actions">
+          <div class="flex min-w-0 items-center gap-1.5">
             <button
               type="button"
-              class="btn btn-tonal"
-              onclick={() => {
-                if (!standStore.markAllSent()) return;
-                toasts.show('Marked all local items as sent', 'success');
-              }}
+              class={confirmReset ? 'btn btn-danger btn-sm shrink-0' : 'icon-btn icon-btn-sm shrink-0'}
+              onclick={handleClearForm}
+              title={confirmReset ? 'Tap again to clear fields' : 'Clear match fields'}
+              aria-label={confirmReset ? 'Tap again to clear fields' : 'Clear match fields'}
             >
-              <CheckCircle2 size={16} />
-              <span>Mark as sent after scan</span>
+              <RotateCcw size={16} />
+              {#if confirmReset}
+                <span>Clear?</span>
+              {/if}
             </button>
+            {#if !confirmReset}
+              <div class="min-w-0 leading-tight">
+                <p class="type-label type-num truncate">
+                  {matchShortTag}{draftStore.teamNumberInput ? ` · #${draftStore.teamNumberInput}` : ''}
+                </p>
+                <p class="type-label-sm truncate" style="color: var(--color-on-surface-variant)">
+                  {draftStore.teamNumberInput
+                    ? `${draftStore.alliance === 'red' ? 'Red' : 'Blue'} alliance`
+                    : 'Enter team #'}
+                </p>
+              </div>
+            {/if}
           </div>
-        {/if}
-      </Card>
+          <button type="submit" class="btn btn-filled shrink-0">
+            <CheckCircle2 size={18} />
+            <span>Save &amp; next</span>
+          </button>
+        </div>
+      {/if}
+    </form>
 
-      <div class="lg:col-span-5 space-y-4">
+  {:else if draftStore.scoutTab === 'send'}
+    <div class="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-12">
+      <TransferCard kind="matches" class="lg:col-span-7" />
+
+      <div class="lg:col-span-5 space-y-3 sm:space-y-4">
         <SectionHeader
-          title="Local device queue"
-          subtitle={`${standStore.unsentMatches.length} unsent matches · ${standStore.unsentTickets.length} unsent fix tickets`}
-          actionLabel={standStore.matches.some((m) => m.sent) || standStore.tickets.some((t) => t.sent) ? 'Clear sent' : undefined}
+          title="Matches on this device"
+          subtitle={`${standStore.unsentMatches.length} unsent · ${standStore.matches.length} total`}
+          actionLabel={standStore.matches.some((m) => m.sent) ? 'Clear sent' : undefined}
           onaction={() => {
-            if (!standStore.clearSent()) return;
-            toasts.show('Cleared already-sent items from device', 'info');
+            if (!standStore.clearSentMatches()) return;
+            confirmDeleteId = null;
+            toasts.show('Cleared sent matches from this device', 'info');
           }}
         />
 
-        {#if standStore.matches.length === 0 && standStore.tickets.length === 0}
+        {#if standStore.matches.length === 0}
           <EmptyState
             title="Device queue empty"
-            description="Every scouted match and fix ticket stays saved locally on your phone until you clear it."
+            description="Saved matches stay on this device until you clear them."
             icon={Send}
           />
         {:else}
-          <SegmentedList ariaLabel="Stored stand records">
-            {#each standStore.tickets as t (t.id)}
-              <SegmentedRow
-                meta={`Fix ticket · ${t.category}${t.match_tag ? ` · ${t.match_tag}` : ''}`}
-                title={t.title}
-              >
-                {#snippet trailing()}
-                  <StatusPill tone={t.sent ? 'success' : 'warning'} size="sm">
-                    {t.sent ? 'Sent' : 'Unsent'}
-                  </StatusPill>
-                {/snippet}
-              </SegmentedRow>
-            {/each}
+          <SegmentedList ariaLabel="Stored matches">
             {#each standStore.matches as m (m.id)}
+              {@const summary = summarizeMatchValues(m)}
+              {@const broke = m.values?.broke === true}
               <SegmentedRow
-                meta={`${m.match_label} · ${m.alliance || 'robot'} · ${formatDateTime(m.created_at)}`}
+                expandable
+                showChevron
+                meta={`${m.match_label} · ${m.alliance === 'red' ? 'Red' : m.alliance === 'blue' ? 'Blue' : 'Robot'} · ${m.sent ? 'Received on laptop' : 'Unsent on device'}`}
                 title={`Team ${m.team_number}`}
               >
                 {#snippet trailing()}
-                  <div class="flex items-center gap-1.5">
-                    <StatusPill tone={m.sent ? 'success' : 'primary'} size="sm">
-                      {m.sent ? 'Sent' : 'Unsent'}
-                    </StatusPill>
-                    <button
-                      type="button"
-                      class="btn btn-secondary"
-                      onclick={() => standStore.deleteMatchEntry(m.id)}
-                      title="Delete match entry" aria-label="Delete match entry"
-                    >
-                      <Trash2 size={14} />
-                    </button>
+                  <StatusText
+                    label={!m.sent && broke
+                      ? 'Unsent · Broke'
+                      : !m.sent
+                        ? 'Unsent'
+                        : broke
+                          ? 'Robot broke'
+                          : 'Received on laptop'}
+                    tone={broke ? 'error' : !m.sent ? 'warning' : 'success'}
+                    fallback={formatDateTime(m.created_at)}
+                  />
+                {/snippet}
+                {#snippet detail()}
+                  <div class="space-y-3">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <StatusPill tone={m.sent ? 'success' : 'warning'} size="sm">
+                        {m.sent ? 'Received on laptop' : 'Unsent on device'}
+                      </StatusPill>
+                      {#if broke}
+                        <StatusPill tone="error" size="sm">Robot broke</StatusPill>
+                      {/if}
+                    </div>
+
+                    <p class="type-body-sm type-num" style="color: var(--color-on-surface-variant)">
+                      {m.match_label} · {m.alliance === 'red' ? 'Red alliance' : m.alliance === 'blue' ? 'Blue alliance' : 'No alliance'} · {formatDateTime(m.created_at)}
+                    </p>
+
+                    {#if summary.items.length > 0}
+                      <div class="grid gap-1.5 sm:grid-cols-2">
+                        {#each summary.items as item (item.label)}
+                          <div
+                            class="flex items-center justify-between gap-2 rounded-[10px] px-3 py-1.5"
+                            style="background: var(--color-surface)"
+                          >
+                            <span class="type-body-sm" style="color: var(--color-on-surface-variant)">
+                              {item.label}
+                            </span>
+                            <span class="type-label type-num">{item.value}</span>
+                          </div>
+                        {/each}
+                      </div>
+                    {:else}
+                      <p class="type-body-sm" style="color: var(--color-on-surface-variant)">
+                        No non-zero scoring values recorded.
+                      </p>
+                    {/if}
+
+                    {#each summary.notes as note (note)}
+                      <p
+                        class="type-body-sm whitespace-pre-wrap [overflow-wrap:anywhere]"
+                        style="color: var(--color-on-surface)"
+                      >
+                        {note}
+                      </p>
+                    {/each}
+
+                    <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <span class="type-body-sm type-mono" style="color: var(--color-on-surface-subtle)">
+                        {m.scout_name ? `${m.scout_name} · ` : ''}{m.id}
+                      </span>
+
+                      {#if confirmDeleteId === m.id}
+                        <div class="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            class="btn btn-text btn-sm"
+                            onclick={() => (confirmDeleteId = null)}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            class="btn btn-danger btn-sm"
+                            onclick={() => {
+                              standStore.deleteMatchEntry(m.id);
+                              confirmDeleteId = null;
+                              toasts.show(`Deleted Team ${m.team_number} · ${m.match_label}`, 'info');
+                            }}
+                          >
+                            <Trash2 size={14} />
+                            <span>Confirm delete</span>
+                          </button>
+                        </div>
+                      {:else}
+                        <button
+                          type="button"
+                          class="btn btn-secondary btn-sm"
+                          onclick={() => (confirmDeleteId = m.id)}
+                        >
+                          <Trash2 size={14} />
+                          <span>Delete</span>
+                        </button>
+                      {/if}
+                    </div>
                   </div>
                 {/snippet}
               </SegmentedRow>
@@ -740,10 +839,9 @@
       </div>
     </div>
 
-  <!-- TAB 4: PHONE SETUP -->
   {:else}
-    <div class="grid grid-cols-1 gap-6 md:grid-cols-2">
-      <Card class="space-y-4">
+    <div class="grid grid-cols-1 gap-4 sm:gap-6 md:grid-cols-2">
+      <Card padding={phone.current ? 'sm' : 'md'} class="space-y-4">
         <SectionHeader
           title="Scout profile"
           subtitle="Persists across matches so you never have to re-type your name or station"
@@ -765,20 +863,25 @@
           label="Event code"
           value={standStore.profile.eventKey}
           placeholder="2026cthar"
-          oninput={(e) => standStore.updateProfile({ eventKey: e.currentTarget.value.trim().toLowerCase() })}
+          oninput={(e) =>
+            standStore.updateProfile({ eventKey: e.currentTarget.value.trim().toLowerCase() })}
         />
       </Card>
 
-      <Card class="space-y-4">
+      <Card padding={phone.current ? 'sm' : 'md'} class="space-y-4">
         <SectionHeader
-          title="Sync event schedule &amp; schema"
-          subtitle="Pulls the active match schedule and scouting form from the scouting laptop so team numbers auto-fill offline"
+          title="Event schedule &amp; schema"
+          subtitle="Load the active schedule and form from the scouting laptop so team numbers auto-fill offline"
         />
-        <div class="flex flex-wrap gap-2">
-          <StatusPill tone="info" size="sm">Schema: {standStore.schema.name}</StatusPill>
-          <StatusPill tone={standStore.schedule.length > 0 ? 'success' : 'neutral'} size="sm">
-            <span class="type-num">{standStore.schedule.length} matches cached</span>
-          </StatusPill>
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+          <StatusText label={`Schema: ${standStore.schema.name}`} tone="neutral" />
+          <StatusText
+            label={standStore.schedule.length > 0
+              ? `${standStore.schedule.length} matches cached`
+              : 'No schedule cached'}
+            tone={standStore.schedule.length > 0 ? 'success' : 'warning'}
+            mode="inline"
+          />
         </div>
 
         <div class="flex flex-wrap gap-2 pt-1">
@@ -795,7 +898,7 @@
           {/if}
           <button
             type="button"
-            class="btn btn-tonal"
+            class={appStore.snapshot ? 'btn btn-tonal' : 'btn btn-filled'}
             onclick={() => (setupScanOpen = true)}
           >
             <QrCode size={16} />
@@ -803,17 +906,29 @@
           </button>
         </div>
 
-        <label class="block space-y-2">
-          <span class="type-label">Restore phone data from Kapok</span>
-          <input class="block w-full type-body-sm" type="file" accept=".json,application/json"
-            onchange={async (e) => {
-              const file = e.currentTarget.files?.[0];
-              if (file) standStore.restore(await file.text());
-            }} />
-        </label>
+        <div class="space-y-1.5 pt-1">
+          <span class="type-label block" style="color: var(--color-on-surface-variant)">
+            Restore phone data from Kapok
+          </span>
+          <label class="btn btn-secondary cursor-pointer">
+            <Upload size={16} />
+            <span>Choose backup JSON</span>
+            <input
+              class="sr-only"
+              type="file"
+              accept=".json,application/json"
+              onchange={async (e) => {
+                const file = e.currentTarget.files?.[0];
+                if (file) standStore.restore(await file.text());
+                e.currentTarget.value = '';
+              }}
+            />
+          </label>
+        </div>
+
         {#if !appStore.snapshot}
           <Banner tone="info" title="Offline stand use">
-            Open the HTTPS app online first, add it to your home screen and test reopening it in airplane mode.
+            Open the HTTPS app online once, add it to your home screen, and test reopening both Stand scout and Repairs in airplane mode.
           </Banner>
         {/if}
       </Card>
@@ -825,6 +940,7 @@
   bind:open={setupScanOpen}
   title="Scan setup QR"
   description="Point your phone camera at the Setup QR displayed on the scouting laptop to load the event schedule and scouting form."
+  hideDescriptionOnMobile
   onclose={() => (setupScanOpen = false)}
 >
   <QrScannerPanel defaultMode="camera" allowBarcode={false} oncomplete={handleSetupScanned} />

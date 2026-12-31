@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { Banner, Card, SegmentedToggle, StatusPill, type SegmentedOption } from '@frc2064/ui';
+  import { Banner, Card, SegmentedToggle, StatusPill, StatusText, type SegmentedOption } from '@frc2064/ui';
   import jsQR from 'jsqr';
-  import { Camera, CameraOff, RotateCcw, ScanBarcode } from 'lucide-svelte';
+  import { Camera, CameraOff, Check, RotateCcw, ScanBarcode } from 'lucide-svelte';
   import { QrChunkAssembler } from '../lib/qr';
 
   interface Props<T = unknown> {
@@ -113,7 +113,7 @@
     stopCamera();
     cameraError = '';
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      cameraError = 'Camera access requires HTTPS or localhost (http://127.0.0.1:5806).';
+      cameraError = 'Camera access requires HTTPS or localhost (http://127.0.0.1:5808).';
       return;
     }
     try {
@@ -202,6 +202,7 @@
       options={modeOptions}
       value={mode}
       onchange={handleModeChange}
+      responsive
       ariaLabel="QR scanner input mode"
     />
   {/if}
@@ -213,7 +214,7 @@
           <ScanBarcode size={18} style="color: var(--color-primary)" />
           <span class="type-title">USB 2D barcode scanner ready</span>
         </div>
-        <StatusPill tone="success" size="sm">Auto-capture active</StatusPill>
+        <StatusText label="Auto-capture active" tone="success" mode="inline" />
       </div>
       <p class="type-body-sm" style="color: var(--color-on-surface-variant)">
         Click inside the capture box (or leave it focused) and squeeze your handheld 2D QR scanner. Each scan submits automatically on Enter.
@@ -227,7 +228,7 @@
           autocomplete="off"
           spellcheck="false"
           placeholder="Ready for scanner burst (BRM1:...) or paste payload and press Enter"
-          class="m3-input type-mono w-full"
+          class="text-input type-mono w-full"
         />
         <button
           type="button"
@@ -296,7 +297,10 @@
       <div class="flex flex-wrap gap-1.5">
         {#each Array.from({ length: totalCount }, (_, i) => i + 1) as idx (idx)}
           <StatusPill tone={receivedSet.has(idx) ? 'success' : 'neutral'} size="sm">
-            <span class="type-num">{idx}/{totalCount}{receivedSet.has(idx) ? ' ✓' : ''}</span>
+            {#if receivedSet.has(idx)}
+              <Check size={12} aria-hidden="true" />
+            {/if}
+            <span class="type-num">{idx}/{totalCount}</span>
           </StatusPill>
         {/each}
       </div>

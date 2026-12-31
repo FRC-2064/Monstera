@@ -57,6 +57,15 @@ func openStore(path, importPath string) (*Store, error) {
 		if s.state.Format != "monstera-v1" || len(s.state.ScoutingSchema.Fields) == 0 {
 			return nil, errors.New("invalid scouting file")
 		}
+		if s.state.Schedule == nil {
+			s.state.Schedule = []Match{}
+		}
+		if s.state.ScoutingEntries == nil {
+			s.state.ScoutingEntries = []ScoutingEntry{}
+		}
+		if s.state.Issues == nil {
+			s.state.Issues = []PitIssue{}
+		}
 		return s, nil
 	}
 	if !errors.Is(err, os.ErrNotExist) {

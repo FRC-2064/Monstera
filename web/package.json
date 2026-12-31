@@ -8,12 +8,13 @@
     "build": "vite build",
     "build:pwa": "vite build --mode phone --outDir dist-pwa",
     "preview": "vite preview",
-    "check": "svelte-check --tsconfig ./tsconfig.json"
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test": "node --experimental-strip-types --test tests/standStorage.test.ts"
   },
   "dependencies": {
     "@fontsource-variable/google-sans-flex": "^5.3.5",
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
-    "@frc2064/ui": "https://github.com/FRC-2064/ui/releases/download/v1.4.0/frc2064-ui-1.4.0.tgz",
+    "@frc2064/ui": "https://github.com/FRC-2064/ui/releases/download/v1.5.0/frc2064-ui-1.5.0.tgz",
     "fflate": "^0.8.4",
     "jsqr": "^1.4.0",
     "lucide-svelte": "^0.475.0",

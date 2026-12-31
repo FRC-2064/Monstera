@@ -195,4 +195,145 @@ func TestAPI(t *testing.T) {
 	call("DELETE", "/api/entries/sc-1", "", 404)
 	call("GET", "/api/pit/config", "", 404)
 	call("GET", "/scout", "", 200)
+	call("GET", "/repairs", "", 200)
+}
+
+func TestScopedAndLegacyMixedIngest(t *testing.T) {
+	s := fresh(t)
+
+	// Invalid issue in a mixed bundle must reject the entire batch atomically.
+	badMixed := mixed()
+	badMixed.Issues[0].Title = "   "
+	if _, err := s.IngestBundle(badMixed, "qr"); err == nil {
+		t.Fatal("accepted mixed bundle with blank issue title")
+	}
+	if snap := s.Snapshot(); len(snap.ScoutingEntries) != 0 || len(snap.Issues) != 0 {
+		t.Fatalf("partial mixed ingest persisted: %+v", snap)
+	}
+
+	// Match-only transfer leaves pending repairs empty and does not call Kapok.
+	matchOnly := IngestBundle{
+		Version:   1,
+		Kind:      "bundle",
+		EventKey:  "test",
+		ScoutName: "Alex",
+		Matches: []ScoutingEntry{
+			{ID: "sc-only-1", TeamNumber: 2064, MatchNumber: 2, Values: map[string]any{"auto_scored": 4}},
+		},
+	}
+	res, err := s.IngestBundle(matchOnly, "qr")
+	if err != nil || res.MatchesAdded != 1 || res.IssuesAdded != 0 || len(res.State.Issues) != 0 {
+		t.Fatalf("match-only ingest failed: %+v %v", res, err)
+	}
+
+	kapokCalls := 0
+	var seenBundles []IngestBundle
+	kapokServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		kapokCalls++
+		var bundle IngestBundle
+		if err := json.NewDecoder(r.Body).Decode(&bundle); err != nil {
+			t.Error(err)
+		}
+		if len(bundle.Matches) != 0 {
+			t.Errorf("match observations leaked to pit API: %+v", bundle.Matches)
+		}
+		seenBundles = append(seenBundles, bundle)
+		_ = json.NewEncoder(w).Encode(map[string]int{"issues_added": len(bundle.Issues), "issues_duplicate": 0})
+	}))
+	defer kapokServer.Close()
+
+	// No pending fixes: SendFixes should not hit Kapok.
+	if _, err := (Kapok{kapokServer.URL, s}).SendFixes(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if kapokCalls != 0 {
+		t.Fatalf("expected 0 Kapok calls when only matches exist, got %d", kapokCalls)
+	}
+
+	// Repair-only transfer queues issue without touching match records.
+	repairOnly := IngestBundle{
+		Version: 1,
+		Kind:    "bundle",
+		Issues:  []PitIssue{{ID: "iss-only-1", Title: "Tighten climber chain", Category: "mechanical", Priority: "high"}},
+	}
+	res, err = s.IngestBundle(repairOnly, "lan")
+	if err != nil || res.IssuesAdded != 1 || res.MatchesAdded != 0 || len(res.State.ScoutingEntries) != 1 {
+		t.Fatalf("repair-only ingest failed: %+v %v", res, err)
+	}
+
+	// Legacy mixed transfer adds both new match and new issue atomically.
+	res, err = s.IngestBundle(mixed(), "qr")
+	if err != nil || res.MatchesAdded != 1 || res.IssuesAdded != 1 || len(res.State.ScoutingEntries) != 2 || len(res.State.Issues) != 2 {
+		t.Fatalf("legacy mixed ingest failed: %+v %v", res, err)
+	}
+
+	// SendFixes sends only the 2 issues, never the 2 matches.
+	snap, err := (Kapok{kapokServer.URL, s}).SendFixes(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kapokCalls != 1 || len(seenBundles) != 1 || len(seenBundles[0].Issues) != 2 || len(seenBundles[0].Matches) != 0 {
+		t.Fatalf("unexpected Kapok payload: calls=%d bundles=%+v", kapokCalls, seenBundles)
+	}
+	if len(snap.Issues) != 0 || len(snap.Delivered) != 2 || len(snap.ScoutingEntries) != 2 {
+		t.Fatalf("unexpected state after send: %+v", snap)
+	}
+
+	// Re-scanning the legacy mixed bundle after delivery must deduplicate both match and delivered issue.
+	res, err = s.IngestBundle(mixed(), "qr")
+	if err != nil || res.MatchesAdded != 0 || res.MatchesDuplicate != 1 || res.IssuesAdded != 0 || res.IssuesDuplicate != 1 || len(res.State.Issues) != 0 {
+		t.Fatalf("duplicate mixed ingest after delivery failed: %+v %v", res, err)
+	}
+}
+
+func TestSendFixesRetainsNewlyIngestedRepair(t *testing.T) {
+	s := fresh(t)
+	if _, err := s.IngestBundle(IngestBundle{
+		Version: 1,
+		Kind:    "bundle",
+		Issues:  []PitIssue{{ID: "fix-early", Title: "Replace intake belt"}},
+	}, "qr"); err != nil {
+		t.Fatal(err)
+	}
+
+	// While SendFixes is in flight, a second repair arrives on the laptop.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := s.IngestBundle(IngestBundle{
+			Version: 1,
+			Kind:    "bundle",
+			Issues:  []PitIssue{{ID: "fix-late", Title: "Check CAN wire"}},
+		}, "lan"); err != nil {
+			t.Error(err)
+		}
+		_, _ = io.WriteString(w, `{"issues_added":1,"issues_duplicate":0}`)
+	}))
+	defer server.Close()
+
+	snap, err := (Kapok{server.URL, s}).SendFixes(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Delivered) != 1 || snap.Delivered[0] != "fix-early" {
+		t.Fatalf("expected only fix-early delivered, got %+v", snap.Delivered)
+	}
+	if len(snap.Issues) != 1 || snap.Issues[0].ID != "fix-late" {
+		t.Fatalf("expected fix-late retained pending, got %+v", snap.Issues)
+	}
+}
+
+func TestDisabledKapokPreservesQueue(t *testing.T) {
+	s := fresh(t)
+	if _, err := s.IngestBundle(IngestBundle{
+		Version: 1,
+		Kind:    "bundle",
+		Issues:  []PitIssue{{ID: "fix-offline", Title: "Check battery strap"}},
+	}, "qr"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (Kapok{"", s}).SendFixes(context.Background()); err == nil {
+		t.Fatal("expected error when Kapok is disabled")
+	}
+	if len(s.Snapshot().Issues) != 1 {
+		t.Fatal("pending repair lost when Kapok disabled")
+	}
 }
