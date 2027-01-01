@@ -9,6 +9,7 @@
     Toast,
     type NavItem,
   } from '@frc2064/ui';
+  import wordmark from '@frc2064/ui/assets/wordmark.png';
   import { createTheme } from '@frc2064/ui/theme';
   import { ChartColumn, ClipboardList, Wifi, WifiOff, Wrench } from 'lucide-svelte';
   import PitScannerModal from './components/PitScannerModal.svelte';
@@ -118,7 +119,7 @@
         aria-label="Monstera home"
       >
         <LandscapeMark variant="monstera" />
-        <span class="brand-mark type-num shrink-0">2064</span>
+        <img src={wordmark} alt="2064 Panther Project" class="h-6 w-auto max-[380px]:hidden sm:h-7" />
         <span class="type-title truncate">Monstera</span>
       </a>
     {/snippet}
