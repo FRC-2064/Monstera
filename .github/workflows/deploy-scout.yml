@@ -1,0 +1,73 @@
+name: Deploy scout.2064.team
+on:
+  push:
+    branches: [trunk]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-scout-production
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/trunk'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npm test --if-present
+      - run: npm run build:pwa
+      - run: test -s dist-pwa/index.html
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scout-site
+          path: web/dist-pwa
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check hosting access
+        id: access
+        env:
+          TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::warning::Built site only. Configure VERCEL_TOKEN and run this workflow again to publish."
+            echo "Hosting access missing. No deployment to scout.2064.team." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.access.outputs.ready == 'true'
+      - uses: actions/setup-node@v4
+        if: steps.access.outputs.ready == 'true'
+        with:
+          node-version: 24
+      - name: Deploy the existing Vercel project
+        if: steps.access.outputs.ready == 'true'
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+        run: |
+          : "${VERCEL_ORG_ID:?Set the Vercel team ID}" "${VERCEL_PROJECT_ID:?Set the existing project ID}"
+          project=$(curl -fsS --retry 3 -H "Authorization: Bearer $VERCEL_TOKEN"             "https://api.vercel.com/v9/projects/$VERCEL_PROJECT_ID/domains/scout.2064.team?teamId=$VERCEL_ORG_ID")
+          jq -e '.name == "scout.2064.team"' <<< "$project"
+          npx --yes vercel@59.26.0 deploy --prod --yes --token="$VERCEL_TOKEN"
