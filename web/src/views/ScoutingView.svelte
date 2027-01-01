@@ -81,7 +81,7 @@
 
   // Schema editor state
   let schemaName = $state('');
-  let draftFields = $state<ScoutingField[]>([]);
+  let draftFields = $state<(ScoutingField & { optionsText?: string })[]>([]);
   let schemaHydrated = $state(false);
   let savingSchema = $state(false);
 
@@ -339,7 +339,9 @@
     searchQuery = '';
   }
 
+  let setupQrGeneration = 0;
   async function openSetupQrModal() {
+    const generation = ++setupQrGeneration;
     setupQrOpen = true;
     setupQrLoading = true;
     setupQrUrls = [];
@@ -348,20 +350,24 @@
     try {
       const setup = await api.getSetupBundle();
       const frames = encodeQrFrames(setup);
-      setupQrUrls = await Promise.all(frames.map((f) => renderQrDataUrl(f)));
+      const urls = await Promise.all(frames.map((f) => renderQrDataUrl(f)));
+      if (generation === setupQrGeneration) setupQrUrls = urls;
     } catch (err) {
+      if (generation !== setupQrGeneration) return;
       toasts.show(err instanceof Error ? err.message : 'Failed to generate Setup QR', 'error');
       setupQrOpen = false;
     } finally {
-      setupQrLoading = false;
+      if (generation === setupQrGeneration) setupQrLoading = false;
     }
   }
 
   function closeSetupQrModal() {
+    setupQrGeneration++;
     setupQrOpen = false;
   }
 
   onDestroy(() => {
+    setupQrGeneration++;
     if (setupQrTimer) clearInterval(setupQrTimer);
   });
 
@@ -392,7 +398,10 @@
         id: schema?.id || 'frc-custom-v1',
         name: schemaName.trim() || 'FRC Match Scouting',
         version: (schema?.version ?? 0) + 1,
-        fields: draftFields,
+        fields: draftFields.map(({ optionsText, ...field }) => {
+          if (optionsText !== undefined) field.options = optionsText.split(',').map(s => s.trim()).filter(Boolean);
+          return field;
+        }),
       });
       if (ok) schemaHydrated = false;
     } finally {
@@ -827,7 +836,7 @@
                   <M3Select compact label="Type" bind:value={field.type} options={fieldTypeOptions} />
                 </div>
                 <div class="sm:col-span-1">
-                  <M3Input compact label="Pts" type="number" step="0.5" bind:value={field.points} />
+                  <M3Input compact label="Pts" type="number" step="0.5" value={field.points ?? ''} oninput={(e) => field.points = e.currentTarget.value === '' ? undefined : e.currentTarget.valueAsNumber} />
                 </div>
                 <div class="sm:col-span-1 flex justify-end">
                   <button
@@ -845,13 +854,8 @@
                     <M3Input
                       compact
                       label="Options (comma-separated)"
-                      value={(field.options ?? []).join(', ')}
-                      oninput={(e) => {
-                        field.options = e.currentTarget.value
-                          .split(',')
-                          .map((s) => s.trim())
-                          .filter(Boolean);
-                      }}
+                      value={field.optionsText ?? field.options?.join(', ') ?? ''}
+                      oninput={(e) => field.optionsText = e.currentTarget.value}
                       placeholder="None, Parked, Shallow, Deep"
                     />
                   </div>

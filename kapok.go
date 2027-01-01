@@ -48,6 +48,7 @@ func (k Kapok) Schedule(ctx context.Context) (State, error) {
 		Name    string `json:"event_name"`
 		Matches []struct {
 			Number int      `json:"match_number"`
+			Set    int      `json:"set_number"`
 			Level  string   `json:"comp_level"`
 			Label  string   `json:"short_label"`
 			Red    []string `json:"red_teams"`
@@ -62,7 +63,10 @@ func (k Kapok) Schedule(ctx context.Context) (State, error) {
 	}
 	next := Event{Team: event.Team, Key: event.Key, Name: event.Name}
 	for _, m := range event.Matches {
-		next.Schedule = append(next.Schedule, Match{m.Number, m.Level, m.Label, append([]string{}, m.Red...), append([]string{}, m.Blue...)})
+		next.Schedule = append(next.Schedule, Match{
+			Number: m.Number, Set: m.Set, Level: m.Level, Label: m.Label,
+			Red: append([]string{}, m.Red...), Blue: append([]string{}, m.Blue...),
+		})
 	}
 	s := k.Store
 	s.mu.Lock()

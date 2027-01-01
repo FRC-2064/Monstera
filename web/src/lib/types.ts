@@ -50,6 +50,7 @@ export interface ScoutingEntry {
   event_key?: string;
   match_label: string;
   comp_level?: string;
+  set_number?: number;
   match_number: number;
   team_number: number;
   alliance?: 'red' | 'blue' | '';
@@ -80,6 +81,7 @@ export interface IngestResult {
 }
 
 export interface CompactScheduleMatch {
+  s?: number;
   m: number;
   c: string;
   l: string;

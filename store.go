@@ -16,6 +16,7 @@ var (
 
 type Match struct {
 	Number int      `json:"m"`
+	Set    int      `json:"s,omitempty"`
 	Level  string   `json:"c"`
 	Label  string   `json:"l"`
 	Red    []string `json:"r"`

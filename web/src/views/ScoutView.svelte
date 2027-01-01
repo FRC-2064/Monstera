@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { matchCandidates, resolveMatch, stationTeam } from '../lib/schedule';
   import { untrack } from 'svelte';
   import {
     Banner,
@@ -111,20 +112,12 @@
     return parts.join(' · ');
   });
 
-  const scheduledTeam = $derived.by(() => {
-    const st = standStore.profile.station;
-    if (!st) return '';
-    const [col, numStr] = st.split(' ');
-    const colLower = col.toLowerCase();
-    const stNum = Number(numStr);
-    if ((colLower !== 'red' && colLower !== 'blue') || !(stNum >= 1 && stNum <= 3)) return '';
-    const scheduled = standStore.schedule.find(
-      (m) => m.m === Number(draftStore.matchNumber) && (!m.c || m.c === draftStore.compLevel),
-    );
-    if (!scheduled) return '';
-    const list = colLower === 'red' ? scheduled.r : scheduled.b;
-    return list?.[stNum - 1] ?? '';
-  });
+  const candidates = $derived(matchCandidates(standStore.schedule, draftStore.compLevel, Number(draftStore.matchNumber)));
+  const playoff = $derived(draftStore.compLevel === 'sf' || draftStore.compLevel === 'f');
+  const sets = $derived([...new Set(candidates.flatMap(m => m.s ? [m.s] : []))]);
+  let selectedSet = $derived(candidates.length === 1 && candidates[0].s ? String(candidates[0].s) : '');
+  const scheduled = $derived(resolveMatch(candidates, selectedSet));
+  const scheduledTeam = $derived(stationTeam(scheduled, standStore.profile.station));
 
   const matchShortTag = $derived(`${compShortMap[draftStore.compLevel]}${draftStore.matchNumber}`);
 
@@ -146,36 +139,22 @@
     const st = standStore.profile.station;
     const mNum = Number(draftStore.matchNumber);
     const cLvl = draftStore.compLevel;
-    const sched = standStore.schedule;
-    if (!st) return;
-
-    const [col, numStr] = st.split(' ');
-    const colLower = col.toLowerCase();
-    let nextAlliance = untrack(() => draftStore.alliance);
-    if (colLower === 'red' || colLower === 'blue') {
-      nextAlliance = colLower;
-      draftStore.alliance = colLower;
+    const target = scheduledTeam;
+    const [color, position] = st.split(' ');
+    if (color === 'Red' || color === 'Blue') {
+      draftStore.alliance = color === 'Red' ? 'red' : 'blue';
+      draftStore.station = Number(position);
     }
-    let nextStation = untrack(() => draftStore.station);
-    const stNum = Number(numStr);
-    if (stNum >= 1 && stNum <= 3) {
-      nextStation = stNum;
-      draftStore.station = stNum;
-    }
-
-    const scheduled = sched.find((m) => m.m === mNum && (!m.c || m.c === cLvl));
-    const list = scheduled ? (nextAlliance === 'red' ? scheduled.r : scheduled.b) : undefined;
-    const targetTeam = list?.[nextStation - 1] ?? '';
-    if (!targetTeam) return;
-
-    const autoKey = `${st}|${cLvl}|${mNum}|${targetTeam}`;
-    const currentTeam = untrack(() => draftStore.teamNumberInput);
-    const prevKey = untrack(() => draftStore.lastAutoFillKey);
-    if (!currentTeam || prevKey !== autoKey) {
-      draftStore.teamNumberInput = targetTeam;
-      draftStore.lastAutoFillKey = autoKey;
+    const key = target ? `${st}|${cLvl}|${mNum}|${target}` : '';
+    untrack(() => {
+      if (key === draftStore.lastAutoFillKey) return;
+      // Discard stale schedule values without erasing a manually entered team.
+      if (target || draftStore.lastAutoFillKey.endsWith('|' + draftStore.teamNumberInput)) {
+        draftStore.teamNumberInput = target;
+      }
+      draftStore.lastAutoFillKey = key;
       draftStore.persist();
-    }
+    });
   });
 
   // Apply the laptop setup once on first use. An empty event has no schedule.
@@ -260,10 +239,13 @@
           : draftStore.compLevel === 'f'
             ? 'Final'
             : 'Qualification';
+    const setNumber = playoff ? scheduled?.s : undefined;
+    const matchLabel = `${labelPrefix} ${setNumber ? setNumber + '-' : ''}${draftStore.matchNumber}`;
     if (
       !standStore.addMatchEntry({
         event_key: standStore.profile.eventKey || undefined,
-        match_label: `${labelPrefix} ${draftStore.matchNumber}`,
+        match_label: matchLabel,
+        set_number: setNumber,
         comp_level: draftStore.compLevel,
         match_number: Number(draftStore.matchNumber) || 1,
         team_number: teamNum,
@@ -278,11 +260,10 @@
     }
 
     clearConfirmReset();
-    toasts.show(`Saved Team ${teamNum} · ${labelPrefix} ${draftStore.matchNumber} locally`, 'success');
+    toasts.show(`Saved Team ${teamNum} · ${matchLabel} locally`, 'success');
     draftStore.matchNumber = (Number(draftStore.matchNumber) || 1) + 1;
-    if (!standStore.profile.station) {
-      draftStore.teamNumberInput = '';
-    }
+    draftStore.teamNumberInput = '';
+    draftStore.lastAutoFillKey = '';
     draftStore.resetMatchFields(standStore.schema);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
@@ -444,6 +425,13 @@
             options={compLevelOptions}
             onchange={() => draftStore.persist()}
           />
+
+          {#if playoff && sets.length}
+            <M3Select label="Playoff set" bind:value={selectedSet} required
+              options={[{ value: '', label: 'Choose a set' }, ...sets.map(set => ({ value: String(set), label: `Set ${set}` }))]} />
+          {:else if candidates.length > 1 && !scheduled}
+            <p class="type-body-sm">Multiple matches found. Enter the team manually.</p>
+          {/if}
 
           <div class="field">
             <label for="inp_match_number" class="field-label">

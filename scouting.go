@@ -47,6 +47,7 @@ type ScoutingEntry struct {
 	EventKey    string         `json:"event_key,omitempty"`
 	MatchLabel  string         `json:"match_label"`
 	CompLevel   string         `json:"comp_level,omitempty"` // "pm", "qm", "sf", "f"
+	SetNumber   int            `json:"set_number,omitempty"`
 	MatchNumber int            `json:"match_number"`
 	TeamNumber  int            `json:"team_number"`
 	Alliance    string         `json:"alliance,omitempty"` // "red" | "blue"
